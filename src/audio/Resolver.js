@@ -1,3 +1,6 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { Innertube } = require('youtubei.js');
@@ -82,11 +85,39 @@ async function detectYtDlpRunner() {
   throw new Error('yt-dlp is not installed. Run: python -m pip install -U yt-dlp');
 }
 
-async function runYtDlp(args, timeoutMs = 20000) {
+let cookiesFilePath = null;
+function getCookiesPath() {
+  if (cookiesFilePath !== null) return cookiesFilePath;
+  const raw = process.env.YOUTUBE_COOKIES;
+  if (!raw || !raw.trim()) {
+    cookiesFilePath = '';
+    return '';
+  }
+  const target = path.join(os.tmpdir(), 'viola-yt-cookies.txt');
+  fs.writeFileSync(target, raw, 'utf8');
+  cookiesFilePath = target;
+  return target;
+}
+
+async function runYtDlp(args, timeoutMs = 20000, { useYoutubeClients = true } = {}) {
   const runner = await detectYtDlpRunner();
+  const extraArgs = [
+    '--no-warnings',
+    '--js-runtimes',
+    'node',
+    '--remote-components',
+    'ejs:github',
+  ];
+  if (useYoutubeClients) {
+    extraArgs.push('--extractor-args', 'youtube:player_client=android_vr,ios,android,web');
+  }
+  const cookies = getCookiesPath();
+  if (cookies) {
+    extraArgs.push('--cookies', cookies);
+  }
   const { stdout } = await execFileAsync(
     runner.bin,
-    [...runner.prefixArgs, '--no-warnings', ...args],
+    [...runner.prefixArgs, ...extraArgs, ...args],
     { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }
   );
   return stdout;
@@ -324,33 +355,56 @@ async function resolveInput(input, requester = null, attachment = null) {
       };
     }
 
-    const raw = await runYtDlp(['--dump-single-json', '--no-playlist', query], 25000);
-    const info = JSON.parse(raw);
-    const bestAudioFmt = selectBestFormat(info.formats);
-    const streamUrl = bestAudioFmt?.url || info.url || null;
-    const track = createTrackObject(
-      {
-        id: info.id,
-        title: info.title,
-        artist: info.artist || info.uploader || info.channel || 'Unknown Artist',
-        durationSec: info.duration || 0,
-        url: info.webpage_url || query,
-        streamUrl,
-        isLive: Boolean(info.is_live),
-        thumbnail: info.thumbnail,
-        source: SOUNDCLOUD_URL_RE.test(query) ? 'SoundCloud' : 'YouTube',
-        qualityLabel: bestAudioFmt?.abr ? `${Math.round(bestAudioFmt.abr)}kbps ${bestAudioFmt.acodec?.toUpperCase() || 'AUDIO'}` : 'Hi-Res Audio',
-      },
-      requester
-    );
-    if (streamUrl && !track.isLive) {
-      setStreamCache(track.url, {
-        streamUrl,
-        httpHeaders: bestAudioFmt?.http_headers || info.http_headers || null,
-        qualityLabel: track.qualityLabel,
-      });
+    try {
+      const raw = await runYtDlp(['--dump-single-json', '--no-playlist', query], 25000);
+      const info = JSON.parse(raw);
+      const bestAudioFmt = selectBestFormat(info.formats);
+      const streamUrl = bestAudioFmt?.url || info.url || null;
+      const track = createTrackObject(
+        {
+          id: info.id,
+          title: info.title,
+          artist: info.artist || info.uploader || info.channel || 'Unknown Artist',
+          durationSec: info.duration || 0,
+          url: info.webpage_url || query,
+          streamUrl,
+          isLive: Boolean(info.is_live),
+          thumbnail: info.thumbnail,
+          source: SOUNDCLOUD_URL_RE.test(query) ? 'SoundCloud' : 'YouTube',
+          qualityLabel: bestAudioFmt?.abr
+            ? `${Math.round(bestAudioFmt.abr)}kbps ${bestAudioFmt.acodec?.toUpperCase() || 'AUDIO'}`
+            : 'Hi-Res Audio',
+        },
+        requester
+      );
+      if (streamUrl && !track.isLive) {
+        setStreamCache(track.url, {
+          streamUrl,
+          httpHeaders: bestAudioFmt?.http_headers || info.http_headers || null,
+          qualityLabel: track.qualityLabel,
+        });
+      }
+      return { type: 'track', tracks: [track] };
+    } catch (ytUrlErr) {
+      // Datacenter fallback: extract metadata via YouTube oEmbed / Innertube so stream fallbacks can play it
+      const videoId = extractYouTubeId(query);
+      if (!videoId) throw ytUrlErr;
+      const meta = await fetchYouTubeMetadataFallback(query, videoId);
+      const track = createTrackObject(
+        {
+          id: videoId,
+          title: meta.title,
+          artist: meta.artist,
+          durationSec: meta.durationSec || 0,
+          url: query,
+          thumbnail: meta.thumbnail || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+          source: 'YouTube',
+          qualityLabel: 'Hi-Res Audio',
+        },
+        requester
+      );
+      return { type: 'track', tracks: [track] };
     }
-    return { type: 'track', tracks: [track] };
   }
 
   // 5. Generic HTTP URL (e.g. radio stream)
@@ -398,8 +452,141 @@ function selectBestFormat(formats) {
   return pool[0];
 }
 
+function extractYouTubeId(url) {
+  if (!url) return null;
+  const m = String(url).match(/(?:v=|youtu\.be\/|shorts\/)([a-zA-Z0-9_-]{11})/);
+  return m ? m[1] : null;
+}
+
+async function fetchYouTubeMetadataFallback(url, videoId) {
+  try {
+    const yt = await getInnertube();
+    const basic = await yt.getBasicInfo(videoId);
+    if (basic?.basic_info?.title) {
+      return {
+        title: basic.basic_info.title,
+        artist: basic.basic_info.author || 'YouTube',
+        durationSec: basic.basic_info.duration || 0,
+        thumbnail: basic.basic_info.thumbnail?.[0]?.url || null,
+      };
+    }
+  } catch {
+    // Fallback to oEmbed
+  }
+  const res = await fetch(
+    `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`,
+    { signal: AbortSignal.timeout(6000) }
+  );
+  if (!res.ok) throw new Error('Could not fetch YouTube track metadata');
+  const data = await res.json();
+  return {
+    title: data.title || 'YouTube Track',
+    artist: data.author_name || 'YouTube',
+    durationSec: 0,
+    thumbnail: data.thumbnail_url || null,
+  };
+}
+
+async function extractViaInnertube(videoId) {
+  if (!videoId) return null;
+  const yt = await getInnertube();
+  for (const client of ['ANDROID', 'IOS', 'TV']) {
+    try {
+      const info = await yt.getBasicInfo(videoId, { client });
+      const fmt = info.chooseFormat?.({ type: 'audio', quality: 'best' });
+      const streamUrl = fmt?.url || (fmt?.decipher ? fmt.decipher(yt.session.player) : null);
+      if (streamUrl) {
+        const kbps = fmt.bitrate ? `${Math.round(fmt.bitrate / 1000)}kbps` : 'Hi-Res';
+        return {
+          streamUrl,
+          httpHeaders: null,
+          qualityLabel: `${kbps} AUDIO`,
+          durationSec: info.basic_info?.duration || 0,
+        };
+      }
+    } catch {
+      // Try next Innertube client
+    }
+  }
+  return null;
+}
+
+async function searchJioSaavnStream(track) {
+  const cleanTitle = (track.title || '')
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/\|.*$/, '')
+    .trim();
+  const cleanArtist = (track.artist || '').replace(/\s*-\s*Topic$/i, '').trim();
+  const query = `${cleanTitle} ${cleanArtist}`.trim();
+  if (!query) return null;
+
+  const endpoints = [
+    `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(query)}&limit=3`,
+    `https://jiosaavn-api-privatecvc2.vercel.app/search/songs?query=${encodeURIComponent(query)}`,
+  ];
+
+  for (const endpoint of endpoints) {
+    try {
+      const res = await fetch(endpoint, { signal: AbortSignal.timeout(7000) });
+      if (!res.ok) continue;
+      const json = await res.json();
+      const results = json?.data?.results || json?.results || [];
+      for (const song of results) {
+        const downloads = song.downloadUrl || [];
+        if (!Array.isArray(downloads) || downloads.length === 0) continue;
+        const best = [...downloads].sort((a, b) => {
+          const qa = Number.parseInt(a.quality || '0', 10);
+          const qb = Number.parseInt(b.quality || '0', 10);
+          return qb - qa;
+        })[0];
+        const url = best?.url || best?.link;
+        if (url) {
+          return {
+            streamUrl: url,
+            httpHeaders: null,
+            qualityLabel: `${best.quality || '320kbps'} M4A`,
+            durationSec: Number(song.duration) || 0,
+          };
+        }
+      }
+    } catch {
+      // Try next endpoint
+    }
+  }
+  return null;
+}
+
+async function searchSoundCloudStream(track) {
+  const cleanTitle = (track.title || '')
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/\|.*$/, '')
+    .trim();
+  const cleanArtist = (track.artist || '').replace(/\s*-\s*Topic$/i, '').trim();
+  const q = `${cleanTitle} ${cleanArtist}`.trim();
+  if (!q) return null;
+
+  const raw = await runYtDlp(
+    ['-f', 'bestaudio/best', '--dump-single-json', '--no-playlist', `scsearch1:${q}`],
+    15000,
+    { useYoutubeClients: false }
+  );
+  const parsed = JSON.parse(raw);
+  const entry = parsed.entries?.[0] || parsed;
+  const bestFmt = selectBestFormat(entry?.formats) || entry;
+  const streamUrl = bestFmt?.url;
+  if (!streamUrl) return null;
+  return {
+    streamUrl,
+    httpHeaders: bestFmt?.http_headers || entry?.http_headers || null,
+    qualityLabel: 'SoundCloud Fallback',
+    durationSec: entry?.duration || 0,
+  };
+}
+
 /**
- * Resolve playable direct audio stream URL + headers for a track (with short TTL cache).
+ * Resolve playable direct audio stream URL + headers for a track (with short TTL cache + cloud fallbacks).
  */
 async function resolvePlayableStream(track, forceRefresh = false) {
   if (track.isDirect && track.streamUrl) {
@@ -422,30 +609,81 @@ async function resolvePlayableStream(track, forceRefresh = false) {
     if (cached) return cached;
   }
 
-  const raw = await runYtDlp(
-    ['-f', 'bestaudio[acodec=flac]/bestaudio[acodec=opus]/bestaudio/best', '--dump-single-json', '--no-playlist', track.url],
-    20000
-  );
-  const info = JSON.parse(raw);
-  const bestFmt = selectBestFormat(info.formats);
-  const streamUrl = bestFmt?.url || info.url;
-  if (!streamUrl) {
-    throw new Error(`No playable audio stream found for "${track.title}"`);
+  let result = null;
+  let lastErr = null;
+
+  // Tier 1: yt-dlp with Node JS runtime + multiple YouTube player clients
+  try {
+    const raw = await runYtDlp(
+      ['-f', 'bestaudio[acodec=flac]/bestaudio[acodec=opus]/bestaudio/best', '--dump-single-json', '--no-playlist', track.url],
+      22000
+    );
+    const info = JSON.parse(raw);
+    const bestFmt = selectBestFormat(info.formats);
+    const streamUrl = bestFmt?.url || info.url;
+    if (streamUrl) {
+      const qualityLabel = bestFmt?.abr
+        ? `${Math.round(bestFmt.abr)}kbps ${String(bestFmt.acodec || 'AUDIO').toUpperCase()}`
+        : track.qualityLabel;
+      if (!track.durationSec && info.duration) track.durationSec = info.duration;
+      if (!track.thumbnail && info.thumbnail) track.thumbnail = info.thumbnail;
+      result = {
+        streamUrl,
+        httpHeaders: bestFmt?.http_headers || info.http_headers || null,
+        qualityLabel,
+      };
+    }
+  } catch (err) {
+    lastErr = err;
   }
 
-  const qualityLabel = bestFmt?.abr
-    ? `${Math.round(bestFmt.abr)}kbps ${String(bestFmt.acodec || 'AUDIO').toUpperCase()}`
-    : track.qualityLabel;
+  // Tier 2: Innertube mobile clients (ANDROID / IOS / TV)
+  if (!result && !track.isLive) {
+    const videoId = extractYouTubeId(track.url) || (track.id?.length === 11 ? track.id : null);
+    if (videoId) {
+      try {
+        result = await extractViaInnertube(videoId);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+  }
 
-  track.qualityLabel = qualityLabel;
-  if (!track.durationSec && info.duration) track.durationSec = info.duration;
-  if (!track.thumbnail && info.thumbnail) track.thumbnail = info.thumbnail;
+  // Tier 3: JioSaavn 320kbps public API (cloud datacenter resilient)
+  if (!result && !track.isLive) {
+    try {
+      const saavn = await searchJioSaavnStream(track);
+      if (saavn) {
+        result = saavn;
+        track.source = 'JioSaavn 320kbps';
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
 
-  const result = {
-    streamUrl,
-    httpHeaders: bestFmt?.http_headers || info.http_headers || null,
-    qualityLabel,
-  };
+  // Tier 4: SoundCloud fallback (cloud datacenter resilient)
+  if (!result && !track.isLive) {
+    try {
+      const sc = await searchSoundCloudStream(track);
+      if (sc) {
+        result = sc;
+        track.source = 'SoundCloud';
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  if (!result?.streamUrl) {
+    throw new Error(
+      `No playable audio stream found for "${track.title}" (${lastErr?.message || 'all sources blocked'})`
+    );
+  }
+
+  track.qualityLabel = result.qualityLabel || track.qualityLabel;
+  if (!track.durationSec && result.durationSec) track.durationSec = result.durationSec;
+
   if (!track.isLive) {
     setStreamCache(track.url, result);
   }

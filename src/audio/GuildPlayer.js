@@ -161,7 +161,7 @@ class GuildPlayer {
     });
 
     connection.on('debug', (msg) => {
-      if (/\bclose\b|40\d\d|\berror\b|\bfail/i.test(msg) && !/secret_?key/i.test(msg)) {
+      if (/\bclose\b|\b40(?:0\d|1\d)\b|\berror\b|\bfail/i.test(msg) && !/secret_?key/i.test(msg)) {
         console.warn(`[VoiceDebug:${this.guildId}]`, msg);
       }
     });
