@@ -1,0 +1,36 @@
+{
+  "name": "viola-music",
+  "version": "1.0.0",
+  "description": "High-quality Discord music bot with studio FFmpeg filters, interactive buttons, synced lyrics, and voice channel status updates.",
+  "main": "src/index.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "check": "node --check src/index.js"
+  },
+  "keywords": [
+    "discord",
+    "music-bot",
+    "discordjs",
+    "ffmpeg",
+    "lyrics",
+    "filters"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@discordjs/voice": "^0.19.2",
+    "@napi-rs/canvas": "^1.2.1",
+    "@snazzah/davey": "^0.2.0",
+    "discord.js": "^14.28.1",
+    "dotenv": "^18.0.10",
+    "ffmpeg-static": "^5.3.0",
+    "libsodium-wrappers": "^0.8.4",
+    "opusscript": "^0.0.8",
+    "prism-media": "^1.3.5",
+    "spotify-url-info": "^3.3.3",
+    "youtubei.js": "^18.3.0"
+  }
+}

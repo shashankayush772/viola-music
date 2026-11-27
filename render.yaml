@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: viola-music
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DISCORD_TOKEN
+        sync: false
+      - key: DEFAULT_PREFIX
+        value: "!"
+      - key: AUDIO_QUALITY
+        value: hifi

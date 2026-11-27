@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# Environment secrets (NEVER commit this!)
+.env
+.env.local
+
+# Local SQLite database & logs
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+npm-debug.log*
+
+# OS files
+.DS_Store
+Thumbs.db
