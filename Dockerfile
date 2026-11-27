@@ -1,14 +1,10 @@
 FROM node:24-bookworm-slim
 
-# Install system FFmpeg, Python + yt-dlp, and fonts for Canvas Now Playing cards
+# Fonts & CA certs for Canvas Now Playing cards (audio is offloaded to Lavalink v4 over TCP/WSS!)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg \
-    python3 \
-    python3-pip \
     fontconfig \
     fonts-dejavu-core \
     ca-certificates \
-  && pip3 install --no-cache-dir --break-system-packages -U "yt-dlp[default]" \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/*
 

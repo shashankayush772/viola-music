@@ -2,7 +2,7 @@ require('dotenv/config');
 
 const { ActivityType, Client, Events, GatewayIntentBits, MessageFlags, REST, Routes } = require('discord.js');
 const { getAll247Guilds, getGuildSettings, initDatabase } = require('./db/database');
-const { detectYtDlpRunner } = require('./audio/Resolver');
+const { lavalinkManager } = require('./audio/LavalinkManager');
 const { buildSlashCommands } = require('./commands/slashDefinitions');
 const {
   dispatchCommand,
@@ -102,12 +102,7 @@ client.once(Events.ClientReady, async (readyClient) => {
 
   startRotatingPresence(readyClient);
 
-  try {
-    const runner = await detectYtDlpRunner();
-    console.log(`✅ Audio extractor ready (${runner.bin} ${runner.prefixArgs.join(' ')})`.trim());
-  } catch (err) {
-    console.warn(`⚠️ ${err.message}`);
-  }
+  await lavalinkManager.init(readyClient.user.id);
 
   try {
     await registerGlobalSlashCommands(readyClient.user.id);
@@ -116,6 +111,27 @@ client.once(Events.ClientReady, async (readyClient) => {
   }
 
   await restore247Connections();
+});
+
+client.on(Events.Raw, (packet) => {
+  lavalinkManager.handleRawPacket(packet);
+});
+
+lavalinkManager.on('dispatch', (node, payload) => {
+  if (!payload?.guildId) return;
+  const player = getPlayer(payload.guildId);
+  if (player) {
+    player.handleLavalinkDispatch(node, payload).catch((err) => {
+      console.error(`[LavalinkDispatch:${payload.guildId}]`, err.message);
+    });
+  }
+});
+
+lavalinkManager.on('voiceServerUpdate', (guildId, voiceEntry) => {
+  const player = getPlayer(guildId);
+  if (player) {
+    player.sendVoiceUpdateToLavalink(voiceEntry).catch(() => {});
+  }
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
@@ -233,6 +249,7 @@ async function shutdown() {
       // ignore
     }
   }
+  lavalinkManager.destroyAll();
   client.destroy();
   process.exit(0);
 }
