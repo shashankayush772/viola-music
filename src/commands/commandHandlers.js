@@ -18,7 +18,6 @@ const {
   buildHelpPayload,
   buildNowPlayingPayload,
   buildQueuePayload,
-  buildRadioMenuPayload,
   buildSettingsPayload,
 } = require('../ui/PlayerComponents');
 const {
@@ -36,7 +35,6 @@ const PREFIX_ALIASES = {
   ins: 'insert',
   pt: 'playtop',
   find: 'search',
-  rad: 'radio',
   s: 'skip',
   prev: 'previous',
   back: 'previous',
@@ -178,12 +176,6 @@ const commandHandlers = {
       embeds: [embed],
       components: [new ActionRowBuilder().addComponents(menu)],
     });
-  },
-
-  async radio(ctx) {
-    const vcCheck = ensureVoice(ctx);
-    if (!vcCheck.ok) return ctx.reply({ content: vcCheck.reason, ephemeral: true });
-    return ctx.reply(buildRadioMenuPayload());
   },
 
   async pause(ctx) {

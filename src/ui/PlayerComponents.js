@@ -6,7 +6,7 @@ const {
   EmbedBuilder,
   StringSelectMenuBuilder,
 } = require('discord.js');
-const { AUDIO_QUALITIES, COLORS, FILTERS, RADIO_STATIONS } = require('../config/constants');
+const { AUDIO_QUALITIES, COLORS, FILTERS } = require('../config/constants');
 const { formatDuration } = require('../audio/Resolver');
 const { renderNowPlayingCard } = require('./NowPlayingCard');
 const { getGuildSettings } = require('../db/database');
@@ -254,30 +254,6 @@ function buildSettingsPayload(guildId, player = null) {
   return { embeds: [embed], components: [row1] };
 }
 
-function buildRadioMenuPayload() {
-  const embed = new EmbedBuilder()
-    .setColor(COLORS.ACCENT)
-    .setTitle('📻 24/7 Free Radio Stations')
-    .setDescription('Pick a curated ad-free high-quality stream below to play immediately:');
-
-  const menu = new StringSelectMenuBuilder()
-    .setCustomId('radio_select')
-    .setPlaceholder('Select a 24/7 radio station...')
-    .addOptions(
-      RADIO_STATIONS.map((s) => ({
-        label: s.name.slice(0, 100),
-        description: s.genre,
-        value: s.id,
-        emoji: '📻',
-      }))
-    );
-
-  return {
-    embeds: [embed],
-    components: [new ActionRowBuilder().addComponents(menu)],
-  };
-}
-
 function buildHelpPayload(prefix = '!', category = 'playback') {
   const categories = {
     playback: {
@@ -287,7 +263,6 @@ function buildHelpPayload(prefix = '!', category = 'playback') {
         `\`/insert <query>\` (${prefix}ins) — Insert a song right after the current track`,
         `\`/playtop <query>\` (${prefix}pt) — Add and play immediately at top of queue`,
         `\`/search <query>\` (${prefix}find) — Pick from top 5 search results`,
-        `\`/radio\` (${prefix}rad) — Stream curated 24/7 ad-free radio stations`,
         `\`/pause\` / \`/resume\` / \`/skip\` (${prefix}s) / \`/previous\` (${prefix}prev) / \`/stop\``,
         `\`/seek <time>\` / \`/forward <sec>\` / \`/rewind <sec>\` / \`/replay\``,
       ].join('\n'),
@@ -353,6 +328,5 @@ module.exports = {
   buildNowPlayingPayload,
   buildQueuePayload,
   buildSettingsPayload,
-  buildRadioMenuPayload,
   buildHelpPayload,
 };

@@ -3,7 +3,7 @@
 A fast, lightweight, **100% free** Discord music bot inspired by **Amla**, **Atom Music**, and **Rythm** — with crystal-clear 48kHz audio, 14 real-time FFmpeg studio filters, interactive Now Playing PNG cards & buttons, live synced lyrics, and automatic Voice Channel status updates.
 
 ## ✨ Highlights
-- **Zero Paid Services:** Uses free YouTube/YT Music (`yt-dlp` + `youtubei.js`), free Spotify link/playlist resolution (`spotify-url-info`), SoundCloud, direct FLAC/WAV/MP3 URLs & attachments, curated 24/7 Radio, and free **LRCLIB** synced lyrics.
+- **Zero Paid Services:** Uses free YouTube/YT Music (`yt-dlp` + `youtubei.js`), free Spotify link/playlist resolution (`spotify-url-info`), SoundCloud, direct FLAC/WAV/MP3 URLs & attachments, and free **LRCLIB** synced lyrics.
 - **High-Quality / Lossless Audio Pipeline:** 48kHz stereo FFmpeg processing, `alimiter` anti-clipping protection, dynamic VC max-bitrate Opus sync (up to 384kbps on boosted servers), and selectable mastering modes (`Lossless / Pure`, `Hi-Fi Crystal`, `Balanced`).
 - **14 Real-Time Studio Filters:** `Hi-Fi Crystal`, `Bass Boost`, `Super Bass`, `8D Audio`, `Nightcore`, `Slowed + Reverb`, `Vaporwave`, `Karaoke`, `Treble Boost`, `Tremolo`, `Vibrato`, `Soft / Lofi`, `Party / Club`, plus custom `/speed`, `/pitch`, and `/bassboost` — all applied at the exact current playback timestamp without restarting the song!
 - **Amla-Style Visual Card & Interactive Controls:** Generated dark-glass Now Playing PNG card with transport buttons, volume, loop, shuffle, queue, lyrics, autoplay, VC status toggle, and an instant Filter dropdown (with zero bloated per-user memory caches).
@@ -40,7 +40,6 @@ npm start
 | `/insert <query>` | `!ins` | Insert track next in queue (#1) |
 | `/playtop <query>` | `!pt` | Play immediately at top of queue |
 | `/search <query>` | `!find` | Pick from top 5 search results |
-| `/radio` | `!rad` | Stream curated 24/7 ad-free radio stations |
 | `/filter <preset>` | `!f` | Apply 14 studio FFmpeg filters in real time |
 | `/bassboost <dB>` | `!bb` | Custom bass gain (`-15` to `+20`) |
 | `/speed` / `/pitch` | — | Custom tempo & vocal pitch (`0.5` to `2.0`) |

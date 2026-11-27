@@ -1,6 +1,5 @@
 const { PermissionFlagsBits } = require('discord.js');
-const { AUDIO_QUALITIES, FILTERS, RADIO_STATIONS } = require('../config/constants');
-const { createTrackObject } = require('../audio/Resolver');
+const { AUDIO_QUALITIES, FILTERS } = require('../config/constants');
 const { getGuildSettings, updateGuildSettings } = require('../db/database');
 const {
   buildHelpPayload,
@@ -268,43 +267,6 @@ async function handleSelectMenuInteraction(interaction) {
       content: started
         ? `🎶 Now playing **${chosen.title}**`
         : `➕ Added to queue (#${player.queue.length}): **${chosen.title}**`,
-      embeds: [],
-      components: [],
-    });
-  }
-
-  if (id === 'radio_select') {
-    const vcCheck = ensureVoice(interaction);
-    if (!vcCheck.ok) return interaction.reply({ content: vcCheck.reason, ephemeral: true });
-
-    const station = RADIO_STATIONS.find((s) => s.id === interaction.values[0]);
-    if (!station) return interaction.reply({ content: '❌ Station not found.', ephemeral: true });
-
-    await interaction.deferUpdate();
-    const player = getOrCreatePlayer(interaction.client, interaction.guildId);
-    await player.connect(vcCheck.voiceChannel, interaction.channelId);
-
-    const track = createTrackObject(
-      {
-        id: `radio-${station.id}`,
-        title: station.name,
-        artist: station.artist,
-        url: station.url,
-        streamUrl: station.url,
-        isDirect: true,
-        isLive: true,
-        thumbnail: station.thumbnail,
-        source: '24/7 Radio',
-        qualityLabel: 'Live Stream',
-      },
-      interaction.user
-    );
-
-    if (player.current) player.queue.unshift(player.current);
-    await player.startTrack(track, 0);
-
-    return interaction.editReply({
-      content: `📻 Streaming **${station.name}**`,
       embeds: [],
       components: [],
     });

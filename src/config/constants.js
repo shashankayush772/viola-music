@@ -136,63 +136,8 @@ const FILTERS = {
   },
 };
 
-/**
- * Curated 100% free 24/7 radio streams (zero ads, zero API keys).
- */
-const RADIO_STATIONS = [
-  {
-    id: 'lofi',
-    name: 'SomaFM Groove Salad (Ambient / Chill)',
-    artist: 'SomaFM Radio',
-    url: 'https://ice1.somafm.com/groovesalad-256-mp3',
-    thumbnail: 'https://somafm.com/img3/groovesalad-400.jpg',
-    genre: 'Chill / Downtempo',
-  },
-  {
-    id: 'synthwave',
-    name: 'Nightride FM (Synthwave / Retrowave)',
-    artist: 'Nightride FM',
-    url: 'https://stream.nightride.fm/nightride.m4a',
-    thumbnail: 'https://nightride.fm/assets/images/logo.png',
-    genre: 'Synthwave',
-  },
-  {
-    id: 'jazz',
-    name: 'SomaFM Sonic Universe (Nu-Jazz)',
-    artist: 'SomaFM Radio',
-    url: 'https://ice1.somafm.com/sonicuniverse-256-mp3',
-    thumbnail: 'https://somafm.com/img3/sonicuniverse-400.jpg',
-    genre: 'Jazz / Fusion',
-  },
-  {
-    id: 'indie',
-    name: 'SomaFM Indie Pop Rocks!',
-    artist: 'SomaFM Radio',
-    url: 'https://ice1.somafm.com/indiepop-128-mp3',
-    thumbnail: 'https://somafm.com/img3/indiepop-400.jpg',
-    genre: 'Indie Pop',
-  },
-  {
-    id: 'space',
-    name: 'SomaFM Space Station (Deep Ambient)',
-    artist: 'SomaFM Radio',
-    url: 'https://ice1.somafm.com/spacestation-128-mp3',
-    thumbnail: 'https://somafm.com/img3/spacestation-400.jpg',
-    genre: 'Ambient / Focus',
-  },
-  {
-    id: 'lofi_chill',
-    name: 'Reykjavik Chill (Deep Electronic)',
-    artist: 'SomaFM Beat Blender',
-    url: 'https://ice1.somafm.com/beatblender-128-mp3',
-    thumbnail: 'https://somafm.com/img3/beatblender-400.jpg',
-    genre: 'Lo-Fi / Beats',
-  },
-];
-
 module.exports = {
   COLORS,
   AUDIO_QUALITIES,
   FILTERS,
-  RADIO_STATIONS,
 };

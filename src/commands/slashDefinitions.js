@@ -35,10 +35,6 @@ function buildSlashCommands() {
       .setDescription('Search and choose from top 5 tracks')
       .addStringOption((o) => o.setName('query').setDescription('What to search for').setRequired(true)),
 
-    new SlashCommandBuilder()
-      .setName('radio')
-      .setDescription('Stream curated 24/7 ad-free radio stations'),
-
     new SlashCommandBuilder().setName('pause').setDescription('Pause playback'),
     new SlashCommandBuilder().setName('resume').setDescription('Resume playback'),
     new SlashCommandBuilder().setName('skip').setDescription('Skip the current track'),

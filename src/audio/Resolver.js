@@ -101,19 +101,20 @@ function getCookiesPath() {
 
 async function runYtDlp(args, timeoutMs = 20000, { useYoutubeClients = true } = {}) {
   const runner = await detectYtDlpRunner();
-  const extraArgs = [
-    '--no-warnings',
-    '--js-runtimes',
-    'node',
-    '--remote-components',
-    'ejs:github',
-  ];
+  const extraArgs = ['--no-warnings'];
   if (useYoutubeClients) {
-    extraArgs.push('--extractor-args', 'youtube:player_client=android_vr,ios,android,web');
-  }
-  const cookies = getCookiesPath();
-  if (cookies) {
-    extraArgs.push('--cookies', cookies);
+    extraArgs.push(
+      '--js-runtimes',
+      'node',
+      '--remote-components',
+      'ejs:github',
+      '--extractor-args',
+      'youtube:player_client=android_vr,ios,android,web'
+    );
+    const cookies = getCookiesPath();
+    if (cookies) {
+      extraArgs.push('--cookies', cookies);
+    }
   }
   const { stdout } = await execFileAsync(
     runner.bin,
@@ -511,14 +512,30 @@ async function extractViaInnertube(videoId) {
   return null;
 }
 
-async function searchJioSaavnStream(track) {
-  const cleanTitle = (track.title || '')
-    .replace(/\([^)]*\)/g, '')
-    .replace(/\[[^\]]*\]/g, '')
-    .replace(/\|.*$/, '')
+function cleanSearchQuery(rawTitle = '', rawArtist = '') {
+  const cleanTitle = String(rawTitle)
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\|.*$/, ' ')
+    .replace(/\b(?:M\/V|MV|Official Music Video|Official Video|Official Audio|Lyric Video|Full Video|Full Song|HD|4K)\b/gi, ' ')
+    .replace(/['"`]/g, '')
+    .replace(/\s+/g, ' ')
     .trim();
-  const cleanArtist = (track.artist || '').replace(/\s*-\s*Topic$/i, '').trim();
-  const query = `${cleanTitle} ${cleanArtist}`.trim();
+
+  const cleanArtist = String(rawArtist)
+    .replace(/\s*-\s*Topic$/i, '')
+    .replace(/VEVO$/i, '')
+    .replace(/['"`]/g, '')
+    .trim();
+
+  if (cleanArtist && cleanTitle.toLowerCase().includes(cleanArtist.toLowerCase())) {
+    return cleanTitle;
+  }
+  return `${cleanTitle} ${cleanArtist}`.trim();
+}
+
+async function searchJioSaavnStream(track) {
+  const query = cleanSearchQuery(track.title, track.artist);
   if (!query) return null;
 
   const endpoints = [
@@ -528,7 +545,7 @@ async function searchJioSaavnStream(track) {
 
   for (const endpoint of endpoints) {
     try {
-      const res = await fetch(endpoint, { signal: AbortSignal.timeout(7000) });
+      const res = await fetch(endpoint, { signal: AbortSignal.timeout(6000) });
       if (!res.ok) continue;
       const json = await res.json();
       const results = json?.data?.results || json?.results || [];
@@ -558,31 +575,47 @@ async function searchJioSaavnStream(track) {
 }
 
 async function searchSoundCloudStream(track) {
-  const cleanTitle = (track.title || '')
-    .replace(/\([^)]*\)/g, '')
-    .replace(/\[[^\]]*\]/g, '')
-    .replace(/\|.*$/, '')
-    .trim();
-  const cleanArtist = (track.artist || '').replace(/\s*-\s*Topic$/i, '').trim();
-  const q = `${cleanTitle} ${cleanArtist}`.trim();
+  const q = cleanSearchQuery(track.title, track.artist);
   if (!q) return null;
 
-  const raw = await runYtDlp(
-    ['-f', 'bestaudio/best', '--dump-single-json', '--no-playlist', `scsearch1:${q}`],
-    15000,
+  const listRaw = await runYtDlp(
+    ['--flat-playlist', '--dump-single-json', `scsearch6:${q}`],
+    12000,
     { useYoutubeClients: false }
   );
-  const parsed = JSON.parse(raw);
-  const entry = parsed.entries?.[0] || parsed;
-  const bestFmt = selectBestFormat(entry?.formats) || entry;
-  const streamUrl = bestFmt?.url;
-  if (!streamUrl) return null;
-  return {
-    streamUrl,
-    httpHeaders: bestFmt?.http_headers || entry?.http_headers || null,
-    qualityLabel: 'SoundCloud Fallback',
-    durationSec: entry?.duration || 0,
-  };
+  const listParsed = JSON.parse(listRaw);
+  const entries = (listParsed.entries || []).filter((e) => e && e.url);
+  if (entries.length === 0) return null;
+
+  // Prefer full tracks (>45s) over 30-second Go+ DRM previews
+  const sorted = [
+    ...entries.filter((e) => (e.duration || 0) >= 45),
+    ...entries.filter((e) => (e.duration || 0) < 45 && (e.duration || 0) !== 30),
+  ];
+
+  for (const candidate of sorted.slice(0, 4)) {
+    try {
+      const raw = await runYtDlp(
+        ['-f', 'bestaudio/best', '--dump-single-json', '--no-playlist', candidate.url],
+        12000,
+        { useYoutubeClients: false }
+      );
+      const entry = JSON.parse(raw);
+      const bestFmt = selectBestFormat(entry?.formats) || entry;
+      const streamUrl = bestFmt?.url;
+      if (streamUrl) {
+        return {
+          streamUrl,
+          httpHeaders: bestFmt?.http_headers || entry?.http_headers || null,
+          qualityLabel: 'SoundCloud Fallback',
+          durationSec: entry?.duration || candidate.duration || 0,
+        };
+      }
+    } catch {
+      // Skip DRM or unavailable SoundCloud candidate and try next
+    }
+  }
+  return null;
 }
 
 /**
