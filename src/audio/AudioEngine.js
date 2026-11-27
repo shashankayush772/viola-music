@@ -9,11 +9,12 @@ const ffmpegPath = ffmpegStaticPath && fs.existsSync(ffmpegStaticPath) ? ffmpegS
 /**
  * Build an FFmpeg audio filter graph combining quality mode, preset filter, custom speed/pitch/bass.
  */
-function buildFilterChain({ quality = 'hifi', filterId = 'off', speed = 1.0, pitch = 1.0, bassGain = 0 }) {
+function buildFilterChain({ quality = 'hifi', filterId = 'off', speed = 1.0, pitch = 1.0, bassGain = 0, volume = 100 }) {
   const parts = [];
 
-  // Quality mastering layer (skipped when a heavy custom filter already shapes EQ)
-  const qualityCfg = AUDIO_QUALITIES[quality] || AUDIO_QUALITIES.hifi;
+  // On low-CPU free cloud hosts (Render), avoid stacking 3-band EQ when no filter is active
+  const effectiveQuality = process.env.RENDER === 'true' && quality === 'hifi' ? 'balanced' : quality;
+  const qualityCfg = AUDIO_QUALITIES[effectiveQuality] || AUDIO_QUALITIES.balanced;
   if (qualityCfg.filter && filterId === 'off' && bassGain === 0) {
     parts.push(qualityCfg.filter);
   }
@@ -48,6 +49,12 @@ function buildFilterChain({ quality = 'hifi', filterId = 'off', speed = 1.0, pit
     parts.push(`atempo=${s.toFixed(4)}`);
   }
 
+  // Handle volume in C inside FFmpeg to avoid JS VolumeTransformer CPU overhead
+  const volNum = Math.max(0, Math.min(200, Number(volume ?? 100)));
+  if (volNum !== 100) {
+    parts.push(`volume=${(volNum / 100).toFixed(3)}`);
+  }
+
   // Safety limiter whenever any dynamic boost/effect is active
   if (parts.length > 0 && !parts[parts.length - 1].includes('alimiter')) {
     parts.push('alimiter=limit=0.95');
@@ -57,7 +64,7 @@ function buildFilterChain({ quality = 'hifi', filterId = 'off', speed = 1.0, pit
 }
 
 /**
- * Spawn FFmpeg decoding stream -> 48kHz stereo s16le PCM -> @discordjs/voice AudioResource.
+ * Spawn FFmpeg encoding directly to native C libopus (OggOpus) so Node.js avoids heavy JS Opus encoding.
  */
 function createFfmpegAudioResource(streamInfo, options = {}) {
   const {
@@ -73,8 +80,9 @@ function createFfmpegAudioResource(streamInfo, options = {}) {
   } = options;
 
   const args = ['-hide_banner', '-loglevel', 'error'];
+  const isHls = /\.m3u8(\?|$)/i.test(streamInfo.streamUrl) || /\/playlist\.m3u8/i.test(streamInfo.streamUrl);
 
-  if (!isLive && streamInfo.streamUrl.startsWith('http')) {
+  if (!isLive && !isHls && streamInfo.streamUrl.startsWith('http')) {
     args.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5');
   }
 
@@ -94,13 +102,24 @@ function createFfmpegAudioResource(streamInfo, options = {}) {
 
   args.push('-i', streamInfo.streamUrl, '-vn', '-sn', '-dn');
 
-  const filterGraph = buildFilterChain({ quality, filterId, speed, pitch, bassGain });
+  const filterGraph = buildFilterChain({ quality, filterId, speed, pitch, bassGain, volume });
   if (filterGraph) {
     args.push('-af', filterGraph);
   }
 
-  // High-precision 48kHz stereo signed 16-bit PCM for Discord Opus encoder
-  args.push('-ar', '48000', '-ac', '2', '-f', 's16le', 'pipe:1');
+  const targetKbps = Math.max(64, Math.min(256, Math.round((Number(channelBitrate) || 96000) / 1000)));
+  args.push(
+    '-ar', '48000',
+    '-ac', '2',
+    '-c:a', 'libopus',
+    '-b:a', `${targetKbps}k`,
+    '-vbr', 'on',
+    '-compression_level', process.env.RENDER === 'true' ? '3' : '5',
+    '-frame_duration', '20',
+    '-application', 'audio',
+    '-f', 'ogg',
+    'pipe:1'
+  );
 
   const ff = spawn(ffmpegPath, args, {
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -115,25 +134,8 @@ function createFfmpegAudioResource(streamInfo, options = {}) {
   });
 
   const resource = createAudioResource(ff.stdout, {
-    inputType: StreamType.Raw,
-    inlineVolume: true,
+    inputType: StreamType.OggOpus,
   });
-
-  // Tune Opus encoder to match VC max bitrate (up to 384kbps on boosted servers!)
-  try {
-    if (resource.encoder) {
-      const targetBitrate = Math.max(64000, Math.min(384000, Number(channelBitrate) || 96000));
-      resource.encoder.setBitrate?.(targetBitrate);
-      resource.encoder.setFEC?.(true);
-      resource.encoder.setPLP?.(0);
-    }
-  } catch {
-    // Non-fatal if underlying Opus implementation doesn't expose a setter
-  }
-
-  if (resource.volume) {
-    resource.volume.setVolume(Math.max(0, Math.min(2.0, volume / 100)));
-  }
 
   const cleanup = () => {
     try {

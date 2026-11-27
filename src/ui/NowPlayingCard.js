@@ -93,17 +93,16 @@ async function renderNowPlayingCard(player) {
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Ambient blurred artwork backdrop
+  // Fast dark-glass backdrop over cover art (avoids slow CPU Gaussian blur on low-CPU hosts)
   if (cover) {
     ctx.save();
-    ctx.globalAlpha = 0.24;
-    ctx.filter = 'blur(24px)';
-    ctx.drawImage(cover, -20, -40, width + 40, height + 80);
+    ctx.globalAlpha = 0.16;
+    ctx.drawImage(cover, 0, -40, width, width);
     ctx.restore();
 
     const overlay = ctx.createLinearGradient(0, 0, width, 0);
-    overlay.addColorStop(0, 'rgba(10, 18, 38, 0.72)');
-    overlay.addColorStop(1, 'rgba(9, 16, 36, 0.88)');
+    overlay.addColorStop(0, 'rgba(10, 18, 38, 0.78)');
+    overlay.addColorStop(1, 'rgba(9, 16, 36, 0.92)');
     ctx.fillStyle = overlay;
     ctx.fillRect(0, 0, width, height);
   }

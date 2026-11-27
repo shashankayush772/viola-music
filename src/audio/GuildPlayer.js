@@ -7,7 +7,7 @@ const {
   entersState,
 } = require('@discordjs/voice');
 const { getGuildSettings, updateGuildSettings } = require('../db/database');
-const { resolvePlayableStream, getAutoplayTrack } = require('./Resolver');
+const { resolvePlayableStream, getAutoplayTrack, markYouTubeBlocked } = require('./Resolver');
 const { createFfmpegAudioResource } = require('./AudioEngine');
 const { updateVoiceStatus, clearVoiceStatus } = require('../services/VoiceStatusService');
 const { FILTERS } = require('../config/constants');
@@ -30,7 +30,7 @@ class GuildPlayer {
     this.textChannelId = null;
 
     this.audioPlayer = createAudioPlayer({
-      behaviors: { noSubscriber: NoSubscriberBehavior.Pause },
+      behaviors: { noSubscriber: NoSubscriberBehavior.Play },
     });
 
     this.queue = [];
@@ -65,6 +65,12 @@ class GuildPlayer {
   }
 
   _bindPlayerEvents() {
+    this.audioPlayer.on('stateChange', (oldState, newState) => {
+      if (newState.status === AudioPlayerStatus.AutoPaused || newState.status === AudioPlayerStatus.Playing) {
+        console.log(`[AudioPlayer:${this.guildId}] ${oldState.status} -> ${newState.status}`);
+      }
+    });
+
     this.audioPlayer.on(AudioPlayerStatus.Idle, () => {
       if (this.isTransitioning) return;
       this._cleanupStream();
@@ -238,10 +244,17 @@ class GuildPlayer {
       isLive: track.isLive,
     });
 
-    // If direct cached URL expired (e.g. 403), force-refresh stream URL once
+    // Log FFmpeg errors and retry once via fallback if stream returned 403/expired early
     engineResult.process.once('exit', (code) => {
-      if (code && code !== 0 && !this.isTransitioning && this.current?.id === track.id && this.getElapsedMs() < 3000) {
-        this._retryFreshStream(track, seekSeconds).catch(() => {});
+      const errOut = engineResult.getStderr();
+      if (code && code !== 0 && !this.isTransitioning) {
+        if (errOut) console.warn(`[FFmpeg:${this.guildId}] exit ${code}: ${errOut}`);
+        if (this.current?.id === track.id && this.getElapsedMs() < 3000) {
+          if (/403|Forbidden/i.test(errOut)) {
+            markYouTubeBlocked();
+          }
+          this._retryFreshStream(track, seekSeconds).catch(() => {});
+        }
       }
     });
 
@@ -249,6 +262,9 @@ class GuildPlayer {
     this.currentStreamCleanup = engineResult.cleanup;
     this.startedAtMs = Date.now();
 
+    if (this.connection) {
+      this.connection.subscribe(this.audioPlayer);
+    }
     this.audioPlayer.play(engineResult.resource);
     this.isTransitioning = false;
 
@@ -437,8 +453,15 @@ class GuildPlayer {
   setVolume(newVolume) {
     const clamped = Math.max(0, Math.min(200, Math.round(newVolume)));
     this.volume = clamped;
-    if (this.currentResource?.volume) {
-      this.currentResource.volume.setVolume(clamped / 100);
+    if (this.current) {
+      if (this._volumeDebounce) clearTimeout(this._volumeDebounce);
+      this._volumeDebounce = setTimeout(() => {
+        if (this.current) {
+          const elapsedSec = this.current.isLive ? 0 : this.getElapsedMs() / 1000;
+          this.startTrack(this.current, elapsedSec).catch(() => {});
+        }
+      }, 250);
+      this._volumeDebounce.unref?.();
     }
     return clamped;
   }

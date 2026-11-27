@@ -103,14 +103,7 @@ async function runYtDlp(args, timeoutMs = 20000, { useYoutubeClients = true } = 
   const runner = await detectYtDlpRunner();
   const extraArgs = ['--no-warnings'];
   if (useYoutubeClients) {
-    extraArgs.push(
-      '--js-runtimes',
-      'node',
-      '--remote-components',
-      'ejs:github',
-      '--extractor-args',
-      'youtube:player_client=android_vr,ios,android,web'
-    );
+    extraArgs.push('--js-runtimes', 'node', '--remote-components', 'ejs:github');
     const cookies = getCookiesPath();
     if (cookies) {
       extraArgs.push('--cookies', cookies);
@@ -618,8 +611,38 @@ async function searchSoundCloudStream(track) {
   return null;
 }
 
+// Circuit breaker when running on a cloud IP blocked by YouTube (avoids 45s+ wait on every /play)
+let youtubeBlockedUntil = 0;
+
+function isYouTubeCoolingDown() {
+  if (process.env.YOUTUBE_COOKIES?.trim()) return false;
+  return Date.now() < youtubeBlockedUntil;
+}
+
+function markYouTubeBlocked() {
+  if (!process.env.YOUTUBE_COOKIES?.trim()) {
+    youtubeBlockedUntil = Date.now() + 15 * 60 * 1000;
+    console.warn('[Resolver] YouTube blocked/403 on this host — switching to fast cloud fallback for 15m.');
+  }
+}
+
+async function probeStreamUrl(streamUrl, httpHeaders = null) {
+  try {
+    const headers = { ...(httpHeaders || {}), Range: 'bytes=0-1' };
+    const res = await fetch(streamUrl, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(4500),
+    });
+    res.body?.cancel?.().catch(() => {});
+    return res.ok || res.status === 206;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Resolve playable direct audio stream URL + headers for a track (with short TTL cache + cloud fallbacks).
+ * Resolve playable direct audio stream URL + headers for a track (with short TTL cache + fast cloud fallbacks).
  */
 async function resolvePlayableStream(track, forceRefresh = false) {
   if (track.isDirect && track.streamUrl) {
@@ -644,64 +667,78 @@ async function resolvePlayableStream(track, forceRefresh = false) {
 
   let result = null;
   let lastErr = null;
+  const isYtUrl = YOUTUBE_URL_RE.test(track.url || '');
 
-  // Tier 1: yt-dlp with Node JS runtime + multiple YouTube player clients
-  try {
-    const raw = await runYtDlp(
-      ['-f', 'bestaudio[acodec=flac]/bestaudio[acodec=opus]/bestaudio/best', '--dump-single-json', '--no-playlist', track.url],
-      22000
-    );
-    const info = JSON.parse(raw);
-    const bestFmt = selectBestFormat(info.formats);
-    const streamUrl = bestFmt?.url || info.url;
-    if (streamUrl) {
-      const qualityLabel = bestFmt?.abr
-        ? `${Math.round(bestFmt.abr)}kbps ${String(bestFmt.acodec || 'AUDIO').toUpperCase()}`
-        : track.qualityLabel;
-      if (!track.durationSec && info.duration) track.durationSec = info.duration;
-      if (!track.thumbnail && info.thumbnail) track.thumbnail = info.thumbnail;
-      result = {
-        streamUrl,
-        httpHeaders: bestFmt?.http_headers || info.http_headers || null,
-        qualityLabel,
-      };
+  // Tier 1: yt-dlp (skipped immediately if YouTube recently blocked/403'd this cloud IP)
+  if (!isYtUrl || !isYouTubeCoolingDown()) {
+    try {
+      const raw = await runYtDlp(
+        ['-f', 'bestaudio[acodec=flac]/bestaudio[acodec=opus]/bestaudio/best', '--dump-single-json', '--no-playlist', track.url],
+        12000,
+        { useYoutubeClients: isYtUrl }
+      );
+      const info = JSON.parse(raw);
+      const bestFmt = selectBestFormat(info.formats);
+      const streamUrl = bestFmt?.url || info.url;
+      const headers = bestFmt?.http_headers || info.http_headers || null;
+      if (streamUrl) {
+        const reachable = !isYtUrl || (await probeStreamUrl(streamUrl, headers));
+        if (reachable) {
+          const qualityLabel = bestFmt?.abr
+            ? `${Math.round(bestFmt.abr)}kbps ${String(bestFmt.acodec || 'AUDIO').toUpperCase()}`
+            : track.qualityLabel;
+          if (!track.durationSec && info.duration) track.durationSec = info.duration;
+          if (!track.thumbnail && info.thumbnail) track.thumbnail = info.thumbnail;
+          result = { streamUrl, httpHeaders: headers, qualityLabel };
+        } else {
+          markYouTubeBlocked();
+        }
+      }
+    } catch (err) {
+      lastErr = err;
+      if (isYtUrl && /player response|confirm you.?re not a bot|Sign in|403/i.test(err.message)) {
+        markYouTubeBlocked();
+      }
     }
-  } catch (err) {
-    lastErr = err;
   }
 
-  // Tier 2: Innertube mobile clients (ANDROID / IOS / TV)
-  if (!result && !track.isLive) {
+  // Tier 2: Innertube mobile client (only if YouTube isn't cooled down, and probe before returning)
+  if (!result && !track.isLive && isYtUrl && !isYouTubeCoolingDown()) {
     const videoId = extractYouTubeId(track.url) || (track.id?.length === 11 ? track.id : null);
     if (videoId) {
       try {
-        result = await extractViaInnertube(videoId);
+        const candidate = await extractViaInnertube(videoId);
+        if (candidate?.streamUrl && (await probeStreamUrl(candidate.streamUrl, candidate.httpHeaders))) {
+          result = candidate;
+        } else if (candidate?.streamUrl) {
+          markYouTubeBlocked();
+        }
       } catch (err) {
         lastErr = err;
       }
     }
   }
 
-  // Tier 3: JioSaavn 320kbps public API (cloud datacenter resilient)
-  if (!result && !track.isLive) {
-    try {
-      const saavn = await searchJioSaavnStream(track);
-      if (saavn) {
-        result = saavn;
-        track.source = 'JioSaavn 320kbps';
-      }
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-
-  // Tier 4: SoundCloud fallback (cloud datacenter resilient)
+  // Tier 3: SoundCloud fast non-DRM stream (reliable on Render datacenter IPs)
   if (!result && !track.isLive) {
     try {
       const sc = await searchSoundCloudStream(track);
       if (sc) {
         result = sc;
         track.source = 'SoundCloud';
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  // Tier 4: JioSaavn 320kbps public API fallback
+  if (!result && !track.isLive) {
+    try {
+      const saavn = await searchJioSaavnStream(track);
+      if (saavn) {
+        result = saavn;
+        track.source = 'JioSaavn 320kbps';
       }
     } catch (err) {
       lastErr = err;
@@ -773,6 +810,7 @@ module.exports = {
   searchTracks,
   resolveInput,
   resolvePlayableStream,
+  markYouTubeBlocked,
   getAutoplayTrack,
   createTrackObject,
 };
