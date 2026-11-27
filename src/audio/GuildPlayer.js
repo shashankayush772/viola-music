@@ -7,7 +7,7 @@ const {
   entersState,
 } = require('@discordjs/voice');
 const { getGuildSettings, updateGuildSettings } = require('../db/database');
-const { resolvePlayableStream, getAutoplayTrack, markYouTubeBlocked } = require('./Resolver');
+const { resolvePlayableStream, getAutoplayTrack } = require('./Resolver');
 const { createFfmpegAudioResource } = require('./AudioEngine');
 const { updateVoiceStatus, clearVoiceStatus } = require('../services/VoiceStatusService');
 const { FILTERS } = require('../config/constants');
@@ -85,7 +85,7 @@ class GuildPlayer {
       console.error(`[GuildPlayer:${this.guildId}] AudioPlayer error:`, error.message);
       if (this.isTransitioning) return;
       this._cleanupStream();
-      this._handleTrackFinish().catch(() => {});
+      this._handleTrackFinish().catch(() => { });
     });
   }
 
@@ -245,12 +245,12 @@ class GuildPlayer {
       isLive: track.isLive,
     });
 
-    // Log FFmpeg errors and retry once via fallback if stream returned 403/expired early
-    engineResult.process.once('exit', (code) => {
+    // Log FFmpeg exit and retry once via fallback if stream failed early
+    engineResult.process.once('exit', (code, signal) => {
       const errOut = engineResult.getStderr();
-      if (code && code !== 0 && !this.isTransitioning) {
-        if (errOut) console.warn(`[FFmpeg:${this.guildId}] exit ${code}: ${errOut}`);
-        if (this.current?.id === track.id && this.getElapsedMs() < 3000) {
+      if (!signal && !this.isTransitioning) {
+        console.warn(`[FFmpeg:${this.guildId}] exit code=${code} elapsedMs=${Math.round(this.getElapsedMs())} err=${errOut || 'none'}`);
+        if (code !== 0 && this.current?.id === track.id && this.getElapsedMs() < 3000) {
           if (/403|Forbidden/i.test(errOut)) {
             markYouTubeBlocked();
           }
@@ -277,7 +277,9 @@ class GuildPlayer {
       );
     }, 3500).unref?.();
 
+    if (!this.current || this.current.id !== track.id) return;
     await this.syncVoiceStatus();
+    if (!this.current || this.current.id !== track.id) return;
     await this.refreshNowPlayingMessage(true);
   }
 
@@ -467,7 +469,7 @@ class GuildPlayer {
       this._volumeDebounce = setTimeout(() => {
         if (this.current) {
           const elapsedSec = this.current.isLive ? 0 : this.getElapsedMs() / 1000;
-          this.startTrack(this.current, elapsedSec).catch(() => {});
+          this.startTrack(this.current, elapsedSec).catch(() => { });
         }
       }, 250);
       this._volumeDebounce.unref?.();
@@ -555,7 +557,7 @@ class GuildPlayer {
       // ignore
     }
     if (this.voiceChannelId) {
-      clearVoiceStatus(this.client, this.voiceChannelId).catch(() => {});
+      clearVoiceStatus(this.client, this.voiceChannelId).catch(() => { });
     }
     if (!fromDisconnectEvent && this.connection && this.connection.state.status !== VoiceConnectionStatus.Destroyed) {
       try {
@@ -568,7 +570,7 @@ class GuildPlayer {
     this.current = null;
     this.queue = [];
     this.history = [];
-    this._deleteNowPlayingMessage().catch(() => {});
+    this._deleteNowPlayingMessage().catch(() => { });
   }
 
   _scheduleIdleLeave() {
@@ -627,7 +629,7 @@ class GuildPlayer {
     if (!this.textChannelId) return;
     const ch = this.client.channels.cache.get(this.textChannelId);
     if (ch && ch.isTextBased()) {
-      await ch.send({ content: text }).catch(() => {});
+      await ch.send({ content: text }).catch(() => { });
     }
   }
 }

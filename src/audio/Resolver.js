@@ -22,7 +22,8 @@ const streamCache = new Map();
 const MAX_STREAM_CACHE = 40;
 const STREAM_TTL_MS = 12 * 60 * 1000;
 
-function formatDuration(seconds) {
+function formatDuration(seconds, { allowZero = false } = {}) {
+  if (allowZero && (!seconds || !Number.isFinite(seconds) || seconds <= 0)) return '0:00';
   if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return 'LIVE';
   const total = Math.floor(seconds);
   const hrs = Math.floor(total / 3600);
@@ -600,6 +601,7 @@ async function searchSoundCloudStream(track) {
         return {
           streamUrl,
           httpHeaders: bestFmt?.http_headers || entry?.http_headers || null,
+          isHls: Boolean(bestFmt?.protocol?.includes('m3u8')),
           qualityLabel: 'SoundCloud Fallback',
           durationSec: entry?.duration || candidate.duration || 0,
         };
@@ -618,203 +620,203 @@ let youtubeBlockedUntil =
     ? Number.MAX_SAFE_INTEGER
     : 0;
 
-function isYouTubeCoolingDown() {
-  if (process.env.YOUTUBE_COOKIES?.trim()) return false;
-  return Date.now() < youtubeBlockedUntil;
-}
-
-function markYouTubeBlocked() {
-  if (!process.env.YOUTUBE_COOKIES?.trim()) {
-    youtubeBlockedUntil = Date.now() + 15 * 60 * 1000;
-    console.warn('[Resolver] YouTube blocked/403 on this host — switching to fast cloud fallback for 15m.');
-  }
-}
-
-async function probeStreamUrl(streamUrl, httpHeaders = null) {
-  try {
-    const headers = { ...(httpHeaders || {}), Range: 'bytes=0-1' };
-    const res = await fetch(streamUrl, {
-      method: 'GET',
-      headers,
-      signal: AbortSignal.timeout(4500),
-    });
-    res.body?.cancel?.().catch(() => {});
-    return res.ok || res.status === 206;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Resolve playable direct audio stream URL + headers for a track (with short TTL cache + fast cloud fallbacks).
- */
-async function resolvePlayableStream(track, forceRefresh = false) {
-  if (track.isDirect && track.streamUrl) {
-    return { streamUrl: track.streamUrl, httpHeaders: null, qualityLabel: track.qualityLabel };
+  function isYouTubeCoolingDown() {
+    if (process.env.YOUTUBE_COOKIES?.trim()) return false;
+    return Date.now() < youtubeBlockedUntil;
   }
 
-  // Resolve lazy Spotify/playlist tracks first
-  if (track.lazyQuery && !track.url?.includes('youtube.com/watch')) {
-    const matches = await searchTracks(track.lazyQuery, 1, track.requestedBy);
-    if (!matches[0]) throw new Error(`Could not find stream for "${track.title}"`);
-    track.url = matches[0].url;
-    track.id = matches[0].id;
-    if (!track.durationSec) track.durationSec = matches[0].durationSec;
-    if (!track.thumbnail) track.thumbnail = matches[0].thumbnail;
-    track.lazyQuery = null;
-  }
-
-  if (!forceRefresh) {
-    const cached = getStreamCache(track.url);
-    if (cached) return cached;
-  }
-
-  let result = null;
-  let lastErr = null;
-  const isYtUrl = YOUTUBE_URL_RE.test(track.url || '');
-
-  // Tier 1: yt-dlp (skipped immediately if YouTube recently blocked/403'd this cloud IP)
-  if (!isYtUrl || !isYouTubeCoolingDown()) {
-    try {
-      const raw = await runYtDlp(
-        ['-f', 'bestaudio[acodec=flac]/bestaudio[acodec=opus]/bestaudio/best', '--dump-single-json', '--no-playlist', track.url],
-        12000,
-        { useYoutubeClients: isYtUrl }
-      );
-      const info = JSON.parse(raw);
-      const bestFmt = selectBestFormat(info.formats);
-      const streamUrl = bestFmt?.url || info.url;
-      const headers = bestFmt?.http_headers || info.http_headers || null;
-      if (streamUrl) {
-        const reachable = !isYtUrl || (await probeStreamUrl(streamUrl, headers));
-        if (reachable) {
-          const qualityLabel = bestFmt?.abr
-            ? `${Math.round(bestFmt.abr)}kbps ${String(bestFmt.acodec || 'AUDIO').toUpperCase()}`
-            : track.qualityLabel;
-          if (!track.durationSec && info.duration) track.durationSec = info.duration;
-          if (!track.thumbnail && info.thumbnail) track.thumbnail = info.thumbnail;
-          result = { streamUrl, httpHeaders: headers, qualityLabel };
-        } else {
-          markYouTubeBlocked();
-        }
-      }
-    } catch (err) {
-      lastErr = err;
-      if (isYtUrl && /player response|confirm you.?re not a bot|Sign in|403/i.test(err.message)) {
-        markYouTubeBlocked();
-      }
+  function markYouTubeBlocked() {
+    if (!process.env.YOUTUBE_COOKIES?.trim()) {
+      youtubeBlockedUntil = Date.now() + 15 * 60 * 1000;
+      console.warn('[Resolver] YouTube blocked/403 on this host — switching to fast cloud fallback for 15m.');
     }
   }
 
-  // Tier 2: Innertube mobile client (only if YouTube isn't cooled down, and probe before returning)
-  if (!result && !track.isLive && isYtUrl && !isYouTubeCoolingDown()) {
-    const videoId = extractYouTubeId(track.url) || (track.id?.length === 11 ? track.id : null);
-    if (videoId) {
+  async function probeStreamUrl(streamUrl, httpHeaders = null) {
+    try {
+      const headers = { ...(httpHeaders || {}), Range: 'bytes=0-1' };
+      const res = await fetch(streamUrl, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(4500),
+      });
+      res.body?.cancel?.().catch(() => { });
+      return res.ok || res.status === 206;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Resolve playable direct audio stream URL + headers for a track (with short TTL cache + fast cloud fallbacks).
+   */
+  async function resolvePlayableStream(track, forceRefresh = false) {
+    if (track.isDirect && track.streamUrl) {
+      return { streamUrl: track.streamUrl, httpHeaders: null, qualityLabel: track.qualityLabel };
+    }
+
+    // Resolve lazy Spotify/playlist tracks first
+    if (track.lazyQuery && !track.url?.includes('youtube.com/watch')) {
+      const matches = await searchTracks(track.lazyQuery, 1, track.requestedBy);
+      if (!matches[0]) throw new Error(`Could not find stream for "${track.title}"`);
+      track.url = matches[0].url;
+      track.id = matches[0].id;
+      if (!track.durationSec) track.durationSec = matches[0].durationSec;
+      if (!track.thumbnail) track.thumbnail = matches[0].thumbnail;
+      track.lazyQuery = null;
+    }
+
+    if (!forceRefresh) {
+      const cached = getStreamCache(track.url);
+      if (cached) return cached;
+    }
+
+    let result = null;
+    let lastErr = null;
+    const isYtUrl = YOUTUBE_URL_RE.test(track.url || '');
+
+    // Tier 1: yt-dlp (skipped immediately if YouTube recently blocked/403'd this cloud IP)
+    if (!isYtUrl || !isYouTubeCoolingDown()) {
       try {
-        const candidate = await extractViaInnertube(videoId);
-        if (candidate?.streamUrl && (await probeStreamUrl(candidate.streamUrl, candidate.httpHeaders))) {
-          result = candidate;
-        } else if (candidate?.streamUrl) {
+        const raw = await runYtDlp(
+          ['-f', 'bestaudio[acodec=flac]/bestaudio[acodec=opus]/bestaudio/best', '--dump-single-json', '--no-playlist', track.url],
+          12000,
+          { useYoutubeClients: isYtUrl }
+        );
+        const info = JSON.parse(raw);
+        const bestFmt = selectBestFormat(info.formats);
+        const streamUrl = bestFmt?.url || info.url;
+        const headers = bestFmt?.http_headers || info.http_headers || null;
+        if (streamUrl) {
+          const reachable = !isYtUrl || (await probeStreamUrl(streamUrl, headers));
+          if (reachable) {
+            const qualityLabel = bestFmt?.abr
+              ? `${Math.round(bestFmt.abr)}kbps ${String(bestFmt.acodec || 'AUDIO').toUpperCase()}`
+              : track.qualityLabel;
+            if (!track.durationSec && info.duration) track.durationSec = info.duration;
+            if (!track.thumbnail && info.thumbnail) track.thumbnail = info.thumbnail;
+            result = { streamUrl, httpHeaders: headers, qualityLabel };
+          } else {
+            markYouTubeBlocked();
+          }
+        }
+      } catch (err) {
+        lastErr = err;
+        if (isYtUrl && /player response|confirm you.?re not a bot|Sign in|403/i.test(err.message)) {
           markYouTubeBlocked();
+        }
+      }
+    }
+
+    // Tier 2: Innertube mobile client (only if YouTube isn't cooled down, and probe before returning)
+    if (!result && !track.isLive && isYtUrl && !isYouTubeCoolingDown()) {
+      const videoId = extractYouTubeId(track.url) || (track.id?.length === 11 ? track.id : null);
+      if (videoId) {
+        try {
+          const candidate = await extractViaInnertube(videoId);
+          if (candidate?.streamUrl && (await probeStreamUrl(candidate.streamUrl, candidate.httpHeaders))) {
+            result = candidate;
+          } else if (candidate?.streamUrl) {
+            markYouTubeBlocked();
+          }
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+    }
+
+    // Tier 3: SoundCloud fast non-DRM stream (reliable on Render datacenter IPs)
+    if (!result && !track.isLive) {
+      try {
+        const sc = await searchSoundCloudStream(track);
+        if (sc) {
+          result = sc;
+          track.source = 'SoundCloud';
         }
       } catch (err) {
         lastErr = err;
       }
     }
-  }
 
-  // Tier 3: SoundCloud fast non-DRM stream (reliable on Render datacenter IPs)
-  if (!result && !track.isLive) {
-    try {
-      const sc = await searchSoundCloudStream(track);
-      if (sc) {
-        result = sc;
-        track.source = 'SoundCloud';
+    // Tier 4: JioSaavn 320kbps public API fallback
+    if (!result && !track.isLive) {
+      try {
+        const saavn = await searchJioSaavnStream(track);
+        if (saavn) {
+          result = saavn;
+          track.source = 'JioSaavn 320kbps';
+        }
+      } catch (err) {
+        lastErr = err;
       }
-    } catch (err) {
-      lastErr = err;
     }
-  }
 
-  // Tier 4: JioSaavn 320kbps public API fallback
-  if (!result && !track.isLive) {
-    try {
-      const saavn = await searchJioSaavnStream(track);
-      if (saavn) {
-        result = saavn;
-        track.source = 'JioSaavn 320kbps';
-      }
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-
-  if (!result?.streamUrl) {
-    throw new Error(
-      `No playable audio stream found for "${track.title}" (${lastErr?.message || 'all sources blocked'})`
-    );
-  }
-
-  track.qualityLabel = result.qualityLabel || track.qualityLabel;
-  if (!track.durationSec && result.durationSec) track.durationSec = result.durationSec;
-
-  if (!track.isLive) {
-    setStreamCache(track.url, result);
-  }
-  return result;
-}
-
-/**
- * Fetch 1 related track for Autoplay when queue empties.
- */
-async function getAutoplayTrack(lastTrack, excludeIds = new Set()) {
-  try {
-    if (lastTrack?.id && !lastTrack.isDirect && lastTrack.id.length === 11) {
-      const yt = await getInnertube();
-      const info = await yt.getInfo(lastTrack.id);
-      const related = (info.watch_next_feed || []).filter(
-        (item) => item && item.id && !excludeIds.has(item.id)
+    if (!result?.streamUrl) {
+      throw new Error(
+        `No playable audio stream found for "${track.title}" (${lastErr?.message || 'all sources blocked'})`
       );
-      if (related.length > 0) {
-        const pick = related[Math.floor(Math.random() * Math.min(5, related.length))];
-        return createTrackObject(
-          {
-            id: pick.id,
-            title: pick.title?.text || String(pick.title || 'Related Track'),
-            artist: pick.author?.name || 'YouTube',
-            durationSec: pick.duration?.seconds || parseTimeToSeconds(pick.duration?.text),
-            url: `https://www.youtube.com/watch?v=${pick.id}`,
-            thumbnail: pick.thumbnails?.[0]?.url || `https://i.ytimg.com/vi/${pick.id}/hqdefault.jpg`,
-            source: 'Autoplay',
-            qualityLabel: 'Opus 48kHz',
-          },
-          null
+    }
+
+    track.qualityLabel = result.qualityLabel || track.qualityLabel;
+    if (!track.durationSec && result.durationSec) track.durationSec = result.durationSec;
+
+    if (!track.isLive) {
+      setStreamCache(track.url, result);
+    }
+    return result;
+  }
+
+  /**
+   * Fetch 1 related track for Autoplay when queue empties.
+   */
+  async function getAutoplayTrack(lastTrack, excludeIds = new Set()) {
+    try {
+      if (lastTrack?.id && !lastTrack.isDirect && lastTrack.id.length === 11) {
+        const yt = await getInnertube();
+        const info = await yt.getInfo(lastTrack.id);
+        const related = (info.watch_next_feed || []).filter(
+          (item) => item && item.id && !excludeIds.has(item.id)
         );
+        if (related.length > 0) {
+          const pick = related[Math.floor(Math.random() * Math.min(5, related.length))];
+          return createTrackObject(
+            {
+              id: pick.id,
+              title: pick.title?.text || String(pick.title || 'Related Track'),
+              artist: pick.author?.name || 'YouTube',
+              durationSec: pick.duration?.seconds || parseTimeToSeconds(pick.duration?.text),
+              url: `https://www.youtube.com/watch?v=${pick.id}`,
+              thumbnail: pick.thumbnails?.[0]?.url || `https://i.ytimg.com/vi/${pick.id}/hqdefault.jpg`,
+              source: 'Autoplay',
+              qualityLabel: 'Opus 48kHz',
+            },
+            null
+          );
+        }
+      }
+    } catch {
+      // Fallback to artist mix search
+    }
+
+    if (lastTrack?.artist) {
+      const candidates = await searchTracks(`${lastTrack.artist} top songs audio`, 5, null);
+      const fresh = candidates.find((c) => !excludeIds.has(c.id));
+      if (fresh) {
+        fresh.source = 'Autoplay';
+        return fresh;
       }
     }
-  } catch {
-    // Fallback to artist mix search
+    return null;
   }
 
-  if (lastTrack?.artist) {
-    const candidates = await searchTracks(`${lastTrack.artist} top songs audio`, 5, null);
-    const fresh = candidates.find((c) => !excludeIds.has(c.id));
-    if (fresh) {
-      fresh.source = 'Autoplay';
-      return fresh;
-    }
-  }
-  return null;
-}
-
-module.exports = {
-  formatDuration,
-  parseTimeToSeconds,
-  detectYtDlpRunner,
-  searchTracks,
-  resolveInput,
-  resolvePlayableStream,
-  markYouTubeBlocked,
-  getAutoplayTrack,
-  createTrackObject,
-};
+  module.exports = {
+    formatDuration,
+    parseTimeToSeconds,
+    detectYtDlpRunner,
+    searchTracks,
+    resolveInput,
+    resolvePlayableStream,
+    markYouTubeBlocked,
+    getAutoplayTrack,
+    createTrackObject,
+  };

@@ -1,4 +1,4 @@
-const { PermissionFlagsBits } = require('discord.js');
+const { MessageFlags, PermissionFlagsBits } = require('discord.js');
 const { AUDIO_QUALITIES, FILTERS } = require('../config/constants');
 const { getGuildSettings, updateGuildSettings } = require('../db/database');
 const {
@@ -25,7 +25,7 @@ async function handleButtonInteraction(interaction) {
   // Queue buttons
   if (id.startsWith('queue_')) {
     const player = getPlayer(interaction.guildId);
-    if (!player) return interaction.reply({ content: '❌ Queue is empty.', ephemeral: true });
+    if (!player) return interaction.reply({ content: '❌ Queue is empty.', flags: MessageFlags.Ephemeral });
 
     if (id === 'queue_shuffle') {
       const vc = ensureVoice(interaction);
@@ -134,7 +134,7 @@ async function handleButtonInteraction(interaction) {
   if (id.startsWith('np_')) {
     const player = getPlayer(interaction.guildId);
     if (!player?.current) {
-      return interaction.reply({ content: '❌ Nothing is currently playing.', ephemeral: true });
+      return interaction.reply({ content: '❌ Nothing is currently playing.', flags: MessageFlags.Ephemeral });
     }
 
     // Queue & Lyrics can be viewed without DJ lock

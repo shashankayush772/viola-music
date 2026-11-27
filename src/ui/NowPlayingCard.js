@@ -222,7 +222,7 @@ async function renderNowPlayingCard(player) {
 
   const timeLabel = track.isLive
     ? 'LIVE'
-    : `${formatDuration(elapsedSec)} / ${formatDuration(track.durationSec)}`;
+    : `${formatDuration(elapsedSec, { allowZero: true })} / ${formatDuration(track.durationSec)}`;
   pillX += drawPill(ctx, pillX, pillY, timeLabel) + 10;
 
   const reqName = track.requestedBy?.username || (track.source === 'Autoplay' ? 'Autoplay' : 'Viola');

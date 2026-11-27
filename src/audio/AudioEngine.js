@@ -4,7 +4,12 @@ const { createAudioResource, StreamType } = require('@discordjs/voice');
 const ffmpegStaticPath = require('ffmpeg-static');
 const { AUDIO_QUALITIES, FILTERS } = require('../config/constants');
 
-const ffmpegPath = ffmpegStaticPath && fs.existsSync(ffmpegStaticPath) ? ffmpegStaticPath : 'ffmpeg';
+const ffmpegPath =
+  process.platform === 'linux'
+    ? 'ffmpeg'
+    : ffmpegStaticPath && fs.existsSync(ffmpegStaticPath)
+      ? ffmpegStaticPath
+      : 'ffmpeg';
 
 /**
  * Build an FFmpeg audio filter graph combining quality mode, preset filter, custom speed/pitch/bass.
@@ -80,7 +85,10 @@ function createFfmpegAudioResource(streamInfo, options = {}) {
   } = options;
 
   const args = ['-hide_banner', '-loglevel', 'error'];
-  const isHls = /\.m3u8(\?|$)/i.test(streamInfo.streamUrl) || /\/playlist\.m3u8/i.test(streamInfo.streamUrl);
+  const isHls =
+    Boolean(streamInfo.isHls) ||
+    /\.m3u8(\?|$)/i.test(streamInfo.streamUrl) ||
+    /\/playlist\.m3u8|media-streaming\.soundcloud\.cloud/i.test(streamInfo.streamUrl);
 
   if (!isLive && !isHls && streamInfo.streamUrl.startsWith('http')) {
     args.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5');
@@ -128,8 +136,12 @@ function createFfmpegAudioResource(streamInfo, options = {}) {
 
   let stderrBuf = '';
   ff.stderr.on('data', (chunk) => {
+    const text = chunk.toString();
     if (stderrBuf.length < 1024) {
-      stderrBuf += chunk.toString();
+      stderrBuf += text;
+    }
+    if (text.trim()) {
+      console.warn('[FFmpeg]', text.trim());
     }
   });
 
