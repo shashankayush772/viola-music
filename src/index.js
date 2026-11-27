@@ -167,10 +167,27 @@ client.on(Events.MessageCreate, async (message) => {
 
   const settings = getGuildSettings(message.guildId);
   const prefix = settings.prefix || '!';
-  if (!message.content.startsWith(prefix)) return;
+  const content = message.content.trim();
+  const botId = client.user?.id;
+  const mentionMatch = botId ? content.match(new RegExp(`^<@!?${botId}>(?:\\s+(.*))?$`, 's')) : null;
 
-  const raw = message.content.slice(prefix.length).trim();
-  if (!raw) return;
+  let raw = '';
+  if (mentionMatch) {
+    raw = (mentionMatch[1] || '').trim();
+    if (!raw) {
+      await message
+        .reply(
+          `🎶 Hey! My prefix here is \`${prefix}\` — try \`/play\`, \`${prefix}play <song>\`, or \`@${client.user.username} play <song>\`. Run \`/help\` for all commands!`
+        )
+        .catch(() => {});
+      return;
+    }
+  } else if (content.startsWith(prefix)) {
+    raw = content.slice(prefix.length).trim();
+    if (!raw) return;
+  } else {
+    return;
+  }
 
   const parts = raw.split(/\s+/);
   const cmdName = parts.shift().toLowerCase();
