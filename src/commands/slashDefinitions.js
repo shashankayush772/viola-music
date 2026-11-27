@@ -176,6 +176,7 @@ function buildSlashCommands() {
     new SlashCommandBuilder().setName('settings').setDescription('Open server settings panel'),
     new SlashCommandBuilder().setName('stats').setDescription('Show bot ping, audio bitrate, active filter & resource stats'),
     new SlashCommandBuilder().setName('about').setDescription('Show bot info, developer credits, and support server'),
+    new SlashCommandBuilder().setName('invite').setDescription('Get the bot invite link to add Viola Music to your server'),
     new SlashCommandBuilder().setName('help').setDescription('Browse all commands & features'),
   ].map((cmd) => cmd.toJSON());
 }

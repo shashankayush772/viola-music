@@ -3,6 +3,7 @@ const {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
+  OAuth2Scopes,
   PermissionFlagsBits,
   StringSelectMenuBuilder,
 } = require('discord.js');
@@ -50,8 +51,26 @@ const PREFIX_ALIASES = {
   cfg: 'settings',
   botinfo: 'about',
   info: 'about',
+  inv: 'invite',
+  inviite: 'invite',
   h: 'help',
 };
+
+function buildInviteUrl(client) {
+  return client.generateInvite({
+    scopes: [OAuth2Scopes.Bot, OAuth2Scopes.ApplicationsCommands],
+    permissions: [
+      PermissionFlagsBits.ViewChannel,
+      PermissionFlagsBits.SendMessages,
+      PermissionFlagsBits.EmbedLinks,
+      PermissionFlagsBits.AttachFiles,
+      PermissionFlagsBits.Connect,
+      PermissionFlagsBits.Speak,
+      PermissionFlagsBits.UseVAD,
+      PermissionFlagsBits.SetVoiceChannelStatus,
+    ],
+  });
+}
 
 async function handleEnqueueFlow(ctx, query, attachment, { insertNext = false, playImmediately = false } = {}) {
   const vcCheck = ensureVoice(ctx);
@@ -639,13 +658,48 @@ const commandHandlers = {
         { name: '🎧 Active Players', value: `${players.size}`, inline: true },
         { name: '⏱️ Uptime', value: `${uptimeMin} min`, inline: true },
         { name: '💾 Memory (RSS)', value: `${memMb} MB`, inline: true },
-        { name: '💎 Audio Engine', value: '48kHz Hi-Fi + FFmpeg', inline: true }
+        { name: '💎 Audio Engine', value: 'Lavalink v4 Hi-Fi', inline: true }
       )
       .setFooter({ text: 'Developed by Ayushh <3 • 100% Free & Open Stack' });
 
+    const inviteUrl = buildInviteUrl(ctx.client);
+
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder()
+        .setLabel('Invite Viola Music')
+        .setEmoji('➕')
+        .setStyle(ButtonStyle.Link)
+        .setURL(inviteUrl),
+      new ButtonBuilder()
         .setLabel('Join Support Server')
+        .setEmoji('💬')
+        .setStyle(ButtonStyle.Link)
+        .setURL('https://discord.gg/UvQWCYrcAF')
+    );
+
+    return ctx.reply({ embeds: [embed], components: [row] });
+  },
+
+  async invite(ctx) {
+    const inviteUrl = buildInviteUrl(ctx.client);
+
+    const embed = new EmbedBuilder()
+      .setColor(COLORS.ACCENT)
+      .setTitle('🎶 Invite Viola Music to Your Server')
+      .setThumbnail(ctx.client.user.displayAvatarURL({ size: 256 }))
+      .setDescription(
+        `Add **${ctx.client.user.username}** for high-quality audio, 14 real-time studio filters, live synced lyrics, and VC status updates!\n\n🔗 **[Click here to Invite](${inviteUrl})**`
+      )
+      .setFooter({ text: 'Developed by Ayushh <3 • All required voice permissions included' });
+
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setLabel('Invite Viola Music')
+        .setEmoji('➕')
+        .setStyle(ButtonStyle.Link)
+        .setURL(inviteUrl),
+      new ButtonBuilder()
+        .setLabel('Support Server')
         .setEmoji('💬')
         .setStyle(ButtonStyle.Link)
         .setURL('https://discord.gg/UvQWCYrcAF')
