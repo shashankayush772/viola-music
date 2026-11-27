@@ -586,11 +586,11 @@ async function searchSoundCloudStream(track) {
     ...entries.filter((e) => (e.duration || 0) < 45 && (e.duration || 0) !== 30),
   ];
 
-  for (const candidate of sorted.slice(0, 4)) {
+  for (const candidate of sorted.slice(0, 3)) {
     try {
       const raw = await runYtDlp(
         ['-f', 'bestaudio/best', '--dump-single-json', '--no-playlist', candidate.url],
-        12000,
+        9000,
         { useYoutubeClients: false }
       );
       const entry = JSON.parse(raw);
@@ -612,7 +612,11 @@ async function searchSoundCloudStream(track) {
 }
 
 // Circuit breaker when running on a cloud IP blocked by YouTube (avoids 45s+ wait on every /play)
-let youtubeBlockedUntil = 0;
+// On Render without YOUTUBE_COOKIES, skip blocked YouTube stream extraction immediately for fast ~3s playback.
+let youtubeBlockedUntil =
+  process.env.RENDER === 'true' && !process.env.YOUTUBE_COOKIES?.trim()
+    ? Number.MAX_SAFE_INTEGER
+    : 0;
 
 function isYouTubeCoolingDown() {
   if (process.env.YOUTUBE_COOKIES?.trim()) return false;

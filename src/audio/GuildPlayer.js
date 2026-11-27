@@ -30,7 +30,10 @@ class GuildPlayer {
     this.textChannelId = null;
 
     this.audioPlayer = createAudioPlayer({
-      behaviors: { noSubscriber: NoSubscriberBehavior.Play },
+      behaviors: {
+        noSubscriber: NoSubscriberBehavior.Play,
+        maxMissedFrames: 100,
+      },
     });
 
     this.queue = [];
@@ -66,9 +69,7 @@ class GuildPlayer {
 
   _bindPlayerEvents() {
     this.audioPlayer.on('stateChange', (oldState, newState) => {
-      if (newState.status === AudioPlayerStatus.AutoPaused || newState.status === AudioPlayerStatus.Playing) {
-        console.log(`[AudioPlayer:${this.guildId}] ${oldState.status} -> ${newState.status}`);
-      }
+      console.log(`[AudioPlayer:${this.guildId}] ${oldState.status} -> ${newState.status}`);
     });
 
     this.audioPlayer.on(AudioPlayerStatus.Idle, () => {
@@ -267,6 +268,14 @@ class GuildPlayer {
     }
     this.audioPlayer.play(engineResult.resource);
     this.isTransitioning = false;
+
+    setTimeout(() => {
+      if (!this.current || this.current.id !== track.id) return;
+      const net = this.connection?.state?.networking?.state;
+      console.log(
+        `[AudioCheck:${this.guildId}] player=${this.audioPlayer.state.status} conn=${this.connection?.state?.status} netCode=${net?.code} pkts=${net?.connectionData?.packetsPlayed ?? 0} speaking=${net?.connectionData?.speaking ?? false} daveV=${net?.dave?.protocolVersion ?? 0} ffErr=${engineResult.getStderr() || 'none'}`
+      );
+    }, 3500).unref?.();
 
     await this.syncVoiceStatus();
     await this.refreshNowPlayingMessage(true);
