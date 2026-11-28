@@ -49,9 +49,21 @@ function startRotatingPresence(readyClient) {
   const applyPresence = () => {
     const totalServers = readyClient.guilds.cache.size;
     const totalMembers = readyClient.guilds.cache.reduce((sum, g) => sum + (g.memberCount || 0), 0);
+    let activeStreams = 0;
+    for (const p of players.values()) {
+      if (p.current) activeStreams += 1;
+    }
 
     const statuses = [
-      { name: '💬 Use /ai to chat with me!', type: ActivityType.Playing },
+      { name: '/play • Hi-Fi Lossless Audio', type: ActivityType.Listening },
+      {
+        name:
+          activeStreams > 0
+            ? `${activeStreams} voice channel${activeStreams === 1 ? '' : 's'} right now`
+            : '/help | @Viola Music play',
+        type: activeStreams > 0 ? ActivityType.Listening : ActivityType.Playing,
+      },
+      { name: '14 Studio Filters • /filter', type: ActivityType.Listening },
       { name: '🤖 Verified by Discord!', type: ActivityType.Playing },
       { name: 'Developed by Ayushh <3', type: ActivityType.Watching },
       {
