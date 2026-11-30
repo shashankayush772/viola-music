@@ -1,5 +1,5 @@
 const { getGuildSettings, updateGuildSettings } = require('../db/database');
-const { getAutoplayTrack, resolveEncodedTrack } = require('./Resolver');
+const { getAutoplayTrack, normalizeTitle, resolveEncodedTrack } = require('./Resolver');
 const { buildLavalinkFilters } = require('./AudioEngine');
 const { lavalinkManager } = require('./LavalinkManager');
 const { updateVoiceStatus, clearVoiceStatus } = require('../services/VoiceStatusService');
@@ -311,14 +311,17 @@ class GuildPlayer {
     if (this.autoplay && finished && !finished.isLive) {
       try {
         const exclude = new Set([finished.id, ...this.history.map((t) => t.id)].filter(Boolean));
+        const excludeTitles = new Set(
+          [finished.title, ...this.history.map((t) => t.title)].map((t) => normalizeTitle(t)).filter(Boolean)
+        );
         const node = lavalinkManager.getNodeForGuild(this.guildId);
-        const related = await getAutoplayTrack(finished, exclude, node?.name);
+        const related = await getAutoplayTrack(finished, exclude, node?.name, excludeTitles);
         if (related) {
           await this.startTrack(related, 0);
           return;
         }
-      } catch {
-        // Proceed to idle
+      } catch (err) {
+        console.warn(`[Autoplay:${this.guildId}]`, err.message);
       }
     }
 

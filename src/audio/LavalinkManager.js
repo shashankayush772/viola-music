@@ -373,8 +373,8 @@ class LavalinkManager extends EventEmitter {
     // Put preferred node first
     const ordered = preferredNodeName
       ? [
-          ...connectedNodes.filter((n) => n.name === preferredName),
-          ...connectedNodes.filter((n) => n.name !== preferredName),
+          ...connectedNodes.filter((n) => n.name === preferredNodeName),
+          ...connectedNodes.filter((n) => n.name !== preferredNodeName),
         ]
       : connectedNodes;
 

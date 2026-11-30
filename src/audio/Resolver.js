@@ -251,19 +251,69 @@ async function resolveEncodedTrack(track, preferredNode = null, forceFallback = 
   throw new Error(`Could not resolve playable stream for "${track.title}"`);
 }
 
-async function getAutoplayTrack(lastTrack, excludeIds = new Set(), preferredNode = null) {
-  if (!lastTrack) return null;
-  const query = lastTrack.artist && lastTrack.artist !== 'Unknown Artist'
-    ? `${lastTrack.artist} songs`
-    : cleanSearchQuery(lastTrack.title, '');
-  if (!query) return null;
+function normalizeTitle(title = '') {
+  return cleanSearchQuery(title, '').toLowerCase();
+}
 
-  const candidates = await searchTracks(query, 6, null, preferredNode);
-  const fresh = candidates.find((c) => c.id && !excludeIds.has(c.id));
-  if (fresh) {
-    fresh.source = 'Autoplay';
-    return fresh;
+async function getAutoplayTrack(
+  lastTrack,
+  excludeIds = new Set(),
+  preferredNode = null,
+  excludeTitles = new Set()
+) {
+  if (!lastTrack) return null;
+
+  const isFresh = (t) => {
+    if (!t || !t.id || excludeIds.has(t.id)) return false;
+    const norm = normalizeTitle(t.title);
+    if (norm && excludeTitles.has(norm)) return false;
+    return true;
+  };
+
+  // 1. Try YouTube's native Autoplay Mix (RD<videoId>) when lastTrack is a YouTube video
+  if (lastTrack.id && /^[a-zA-Z0-9_-]{11}$/.test(lastTrack.id)) {
+    try {
+      const mixUrl = `https://www.youtube.com/watch?v=${lastTrack.id}&list=RD${lastTrack.id}`;
+      const { result } = await lavalinkManager.loadTracks(mixUrl, preferredNode);
+      if (result.loadType === 'playlist' && Array.isArray(result.data?.tracks)) {
+        const freshList = result.data.tracks
+          .map((t) => fromLavalinkTrack(t, null, 'Autoplay'))
+          .filter(isFresh);
+        if (freshList.length > 0) {
+          const pick = freshList[Math.floor(Math.random() * Math.min(5, freshList.length))];
+          return pick;
+        }
+      }
+    } catch {
+      // Fallback to search-based autoplay
+    }
   }
+
+  // 2. Fallback: search artist/title mix across Lavalink sources
+  const queries = [];
+  const cleanArtist = String(lastTrack.artist || '')
+    .replace(/\s*-\s*Topic$/i, '')
+    .replace(/VEVO$/i, '')
+    .trim();
+  const cleanTitle = cleanSearchQuery(lastTrack.title, '');
+
+  if (cleanArtist && !/^unknown artist$/i.test(cleanArtist)) {
+    queries.push(`${cleanArtist} hit songs`);
+  }
+  if (cleanTitle) {
+    queries.push(`${cleanTitle} ${cleanArtist}`.trim());
+  }
+
+  for (const q of queries) {
+    const candidates = await searchTracks(q, 8, null, preferredNode);
+    const freshList = candidates.filter(isFresh);
+    if (freshList.length > 0) {
+      const pick = freshList[Math.floor(Math.random() * Math.min(4, freshList.length))];
+      pick.source = 'Autoplay';
+      return pick;
+    }
+  }
+
   return null;
 }
 
@@ -271,6 +321,7 @@ module.exports = {
   formatDuration,
   parseTimeToSeconds,
   cleanSearchQuery,
+  normalizeTitle,
   searchTracks,
   resolveInput,
   resolveEncodedTrack,
