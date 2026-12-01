@@ -2,18 +2,26 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  EmbedBuilder,
+  ContainerBuilder,
   MessageFlags,
   PermissionFlagsBits,
+  SectionBuilder,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
+  TextDisplayBuilder,
+  ThumbnailBuilder,
 } = require('discord.js');
 const GuildPlayer = require('../audio/GuildPlayer');
 const { buildNowPlayingPayload } = require('../ui/PlayerComponents');
 const { getGuildSettings } = require('../db/database');
 const { COLORS } = require('../config/constants');
 const {
+  buildProgressBar,
   fetchLyrics,
-  formatSyncedWindow,
+  getSyncedLyricView,
+  hasDevanagari,
   paginatePlainLyrics,
+  romanizeDevanagari,
 } = require('../services/LyricsService');
 
 const players = new Map();
@@ -76,69 +84,136 @@ function takePendingSearch(key) {
 }
 
 function buildLyricsEmbedAndComponents(session, player) {
-  const { data, mode, page, liveActive } = session;
-  const pages = paginatePlainLyrics(data.plain || 'No plain lyrics available.');
+  const { data, mode, page, liveActive, romanize, thumbnail } = session;
+  const rawPlain = data.plain || 'No plain lyrics available.';
+  const displayPlain = romanize ? romanizeDevanagari(rawPlain) : rawPlain;
+  const pages = paginatePlainLyrics(displayPlain);
   const safePage = Math.max(0, Math.min(pages.length - 1, page));
 
-  const embed = new EmbedBuilder()
-    .setColor(COLORS.ACCENT)
-    .setTitle(`📜 ${data.title} — ${data.artist}`);
+  const container = new ContainerBuilder().setAccentColor(liveActive ? 0x38bdf8 : COLORS.PRIMARY);
 
-  if (mode === 'synced' && data.synced.length > 0 && player?.current) {
-    const elapsedMs = player.getElapsedMs();
-    const windowText = formatSyncedWindow(data.synced, elapsedMs);
-    embed
-      .setDescription(windowText || 'Waiting for vocals...')
-      .setFooter({
-        text: `${data.source} • ${liveActive ? '🟢 Live Sync Active' : 'Paused Sync'}`,
-      });
+  const isSynced = mode === 'synced' && data.synced.length > 0 && Boolean(player?.current);
+  const subtitle = isSynced
+    ? `-# ${data.source.toLowerCase()} • ${liveActive ? '🟢 live sync' : 'paused sync'}${romanize ? ' • hinglish' : ''}`
+    : `-# ${data.source.toLowerCase()} • page ${safePage + 1}/${Math.max(1, pages.length)}${romanize ? ' • hinglish' : ''}`;
+
+  const headerText = new TextDisplayBuilder().setContent(
+    `### ${data.title} • ${data.artist}\n${subtitle}`
+  );
+
+  const validThumb = thumbnail && /^https?:\/\//i.test(thumbnail) ? thumbnail : null;
+  if (validThumb) {
+    container.addSectionComponents(
+      new SectionBuilder()
+        .addTextDisplayComponents(headerText)
+        .setThumbnailAccessory(new ThumbnailBuilder().setURL(validThumb))
+    );
   } else {
-    embed
-      .setDescription(pages[safePage] || 'Lyrics unavailable.')
-      .setFooter({
-        text: `${data.source} • Page ${safePage + 1}/${Math.max(1, pages.length)}`,
-      });
+    container.addTextDisplayComponents(headerText);
   }
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true)
+  );
+
+  let nextChangeMs = 2500;
+  if (isSynced) {
+    const elapsedMs = player.getElapsedMs();
+    const view = getSyncedLyricView(data.synced, elapsedMs, { romanize });
+    nextChangeMs = view.nextChangeMs;
+    const progress = buildProgressBar(elapsedMs, player.current.durationSec || data.durationSec || 0);
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `${view.markdown || '-# waiting for vocals...'}\n\n${progress}`
+      )
+    );
+  } else {
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(pages[safePage] || '-# lyrics unavailable.')
+    );
+  }
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true)
+  );
 
   const row = new ActionRowBuilder();
   if (data.synced.length > 0 && player?.current) {
     row.addComponents(
       new ButtonBuilder()
         .setCustomId(`lyr_sync_${session.id}`)
-        .setEmoji(liveActive ? '⏸️' : '🔄')
-        .setLabel(liveActive ? 'Stop Live Sync' : 'Live Sync')
+        .setEmoji(liveActive ? '⏸️' : '▶️')
+        .setLabel(liveActive ? 'Live' : 'Sync')
         .setStyle(liveActive ? ButtonStyle.Success : ButtonStyle.Primary)
     );
   }
+
   row.addComponents(
     new ButtonBuilder()
       .setCustomId(`lyr_mode_${session.id}`)
-      .setEmoji('📄')
-      .setLabel(mode === 'synced' ? 'Full Lyrics' : 'Synced View')
+      .setEmoji(mode === 'synced' ? '📄' : '🎤')
+      .setLabel(mode === 'synced' ? 'Full' : 'Synced')
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(data.synced.length === 0 || !player?.current)
   );
+
+  if (session.hasHindi) {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`lyr_rom_${session.id}`)
+        .setEmoji('🔤')
+        .setLabel(romanize ? 'Original' : 'Hinglish')
+        .setStyle(romanize ? ButtonStyle.Primary : ButtonStyle.Secondary)
+    );
+  }
+
   if (mode === 'plain' && pages.length > 1) {
     row.addComponents(
       new ButtonBuilder()
         .setCustomId(`lyr_prev_${session.id}`)
-        .setEmoji('⬅️')
+        .setEmoji('◀️')
         .setStyle(ButtonStyle.Secondary)
         .setDisabled(safePage === 0),
       new ButtonBuilder()
         .setCustomId(`lyr_next_${session.id}`)
-        .setEmoji('➡️')
+        .setEmoji('▶️')
         .setStyle(ButtonStyle.Secondary)
         .setDisabled(safePage >= pages.length - 1)
     );
+  } else {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`lyr_card_${session.id}`)
+        .setEmoji('📸')
+        .setLabel('Card')
+        .setStyle(ButtonStyle.Secondary)
+    );
   }
 
-  return { embeds: [embed], components: [row] };
+  row.addComponents(
+    new ButtonBuilder()
+      .setCustomId(`lyr_close_${session.id}`)
+      .setEmoji('✖️')
+      .setStyle(ButtonStyle.Secondary)
+  );
+
+  container.addActionRowComponents(row);
+
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    components: [container],
+    _nextChangeMs: nextChangeMs,
+  };
+}
+
+function toSafeDiscordPayload(built) {
+  const { _nextChangeMs, ...rest } = built;
+  return rest;
 }
 
 function stopLyricsTicker(session) {
   if (session?.timer) {
-    clearInterval(session.timer);
+    clearTimeout(session.timer);
     session.timer = null;
   }
   if (session) session.liveActive = false;
@@ -152,25 +227,39 @@ function startLyricsTicker(session, player, message) {
 
   const stopFn = () => {
     stopLyricsTicker(session);
+    player.onLyricSyncNeeded = null;
     lyricsSessions.delete(session.id);
   };
   player.liveLyricsStop = stopFn;
 
-  session.timer = setInterval(async () => {
+  const renderAndSchedule = async () => {
+    if (!session.liveActive) return;
     ticks += 1;
-    // Cap live updates to ~3 minutes per session to avoid unnecessary API edits
-    if (ticks > 72 || !player.current || player.current.id !== session.trackId) {
+    if (ticks > 90 || !player.current || player.current.id !== session.trackId) {
       stopFn();
       return;
     }
     try {
-      const payload = buildLyricsEmbedAndComponents(session, player);
-      await message.edit(payload);
+      const built = buildLyricsEmbedAndComponents(session, player);
+      await message.edit(toSafeDiscordPayload(built));
+      if (!session.liveActive) return;
+      const delay = Math.max(1150, Math.min(3600, (built._nextChangeMs || 2500) - 120));
+      session.timer = setTimeout(renderAndSchedule, delay);
+      session.timer.unref?.();
     } catch {
       stopFn();
     }
-  }, 2500);
-  session.timer.unref();
+  };
+
+  player.onLyricSyncNeeded = () => {
+    if (!session.liveActive) return;
+    if (session.timer) clearTimeout(session.timer);
+    session.timer = setTimeout(renderAndSchedule, 150);
+    session.timer.unref?.();
+  };
+
+  session.timer = setTimeout(renderAndSchedule, 1200);
+  session.timer.unref?.();
 }
 
 async function sendLyricsPanel(ctx, player, customQuery = null) {
@@ -191,10 +280,14 @@ async function sendLyricsPanel(ctx, player, customQuery = null) {
 
   const sessionId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const useSynced = Boolean(!customQuery && track && data.synced.length > 0);
+  const sampleText = data.plain || data.synced.map((l) => l.text).join('\n');
   const session = {
     id: sessionId,
     guildId: ctx.guildId,
     trackId: track?.id || null,
+    thumbnail: customQuery ? null : track?.thumbnail || null,
+    hasHindi: hasDevanagari(sampleText),
+    romanize: false,
     data,
     mode: useSynced ? 'synced' : 'plain',
     page: 0,
@@ -209,13 +302,14 @@ async function sendLyricsPanel(ctx, player, customQuery = null) {
     lyricsSessions.delete(sessionId);
   }, 5 * 60 * 1000).unref();
 
-  const payload = buildLyricsEmbedAndComponents(session, player);
-  const sent = await ctx.editReply(payload);
+  const built = buildLyricsEmbedAndComponents(session, player);
+  const sent = await ctx.editReply(toSafeDiscordPayload(built));
   session.message = sent;
 
   if (useSynced && player && sent) {
     startLyricsTicker(session, player, sent);
-    await sent.edit(buildLyricsEmbedAndComponents(session, player)).catch(() => {});
+    const liveBuilt = buildLyricsEmbedAndComponents(session, player);
+    await sent.edit(toSafeDiscordPayload(liveBuilt)).catch(() => {});
   }
   return sent;
 }
@@ -224,7 +318,7 @@ function toInteractionPayload(payload) {
   if (!payload || typeof payload !== 'object') return payload;
   const copy = { ...payload };
   if (copy.ephemeral) {
-    copy.flags = MessageFlags.Ephemeral;
+    copy.flags = (copy.flags || 0) | MessageFlags.Ephemeral;
   }
   delete copy.ephemeral;
   return copy;
@@ -289,6 +383,11 @@ function createMessageContext(message, args) {
       const clean = { ...payload };
       delete clean.ephemeral;
       if (pendingStatusMsg) {
+        if ((clean.flags & MessageFlags.IsComponentsV2) === MessageFlags.IsComponentsV2) {
+          await pendingStatusMsg.delete().catch(() => {});
+          pendingStatusMsg = null;
+          return message.reply(clean);
+        }
         return pendingStatusMsg.edit(clean).catch(() => message.channel.send(clean));
       }
       return message.reply(clean);
@@ -306,6 +405,7 @@ module.exports = {
   savePendingSearch,
   takePendingSearch,
   buildLyricsEmbedAndComponents,
+  toSafeDiscordPayload,
   stopLyricsTicker,
   startLyricsTicker,
   sendLyricsPanel,

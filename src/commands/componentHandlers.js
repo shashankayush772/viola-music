@@ -1,6 +1,8 @@
-const { MessageFlags, PermissionFlagsBits } = require('discord.js');
+const { AttachmentBuilder, MessageFlags, PermissionFlagsBits } = require('discord.js');
 const { AUDIO_QUALITIES, FILTERS } = require('../config/constants');
 const { getGuildSettings, updateGuildSettings } = require('../db/database');
+const { getSyncedLyricView, romanizeDevanagari } = require('../services/LyricsService');
+const { renderLyricShareCard } = require('../ui/LyricCard');
 const {
   buildHelpPayload,
   buildQueuePayload,
@@ -17,6 +19,7 @@ const {
   startLyricsTicker,
   stopLyricsTicker,
   takePendingSearch,
+  toSafeDiscordPayload,
 } = require('./helpers');
 
 async function handleButtonInteraction(interaction) {
@@ -52,32 +55,76 @@ async function handleButtonInteraction(interaction) {
     const sessionId = parts.slice(2).join('_');
     const session = lyricsSessions.get(sessionId);
     if (!session) {
-      return interaction.reply({ content: '📜 Lyrics panel expired — run `/lyrics` again.', ephemeral: true });
+      return interaction.reply({
+        content: '📜 Lyrics panel expired — run `/lyrics` again.',
+        flags: MessageFlags.Ephemeral,
+      });
     }
     const player = getPlayer(interaction.guildId);
 
+    if (action === 'close') {
+      stopLyricsTicker(session);
+      if (player) player.onLyricSyncNeeded = null;
+      lyricsSessions.delete(sessionId);
+      await interaction.deferUpdate().catch(() => {});
+      return interaction.message.delete().catch(() => {});
+    }
     if (action === 'sync') {
       if (session.liveActive) {
         stopLyricsTicker(session);
-        return interaction.update(buildLyricsEmbedAndComponents(session, player));
+        return interaction.update(toSafeDiscordPayload(buildLyricsEmbedAndComponents(session, player)));
       } else if (player?.current) {
-        await interaction.update(buildLyricsEmbedAndComponents(session, player));
+        await interaction.update(toSafeDiscordPayload(buildLyricsEmbedAndComponents(session, player)));
         startLyricsTicker(session, player, interaction.message);
-        return interaction.message.edit(buildLyricsEmbedAndComponents(session, player)).catch(() => {});
+        return interaction.message
+          .edit(toSafeDiscordPayload(buildLyricsEmbedAndComponents(session, player)))
+          .catch(() => {});
       }
     }
     if (action === 'mode') {
       stopLyricsTicker(session);
       session.mode = session.mode === 'synced' ? 'plain' : 'synced';
-      return interaction.update(buildLyricsEmbedAndComponents(session, player));
+      return interaction.update(toSafeDiscordPayload(buildLyricsEmbedAndComponents(session, player)));
+    }
+    if (action === 'rom') {
+      session.romanize = !session.romanize;
+      return interaction.update(toSafeDiscordPayload(buildLyricsEmbedAndComponents(session, player)));
+    }
+    if (action === 'card') {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      let cardLines = [];
+      if (session.data.synced.length > 0 && player?.current) {
+        const view = getSyncedLyricView(session.data.synced, player.getElapsedMs(), {
+          romanize: session.romanize,
+        });
+        cardLines = view.cardLines;
+      } else {
+        const src = session.romanize
+          ? romanizeDevanagari(session.data.plain || '')
+          : session.data.plain || '';
+        cardLines = src
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .slice(0, 4)
+          .map((t, i) => ({ text: t, active: i === 0, past: false }));
+      }
+      const buf = await renderLyricShareCard({
+        title: session.data.title,
+        artist: session.data.artist,
+        thumbnail: session.thumbnail,
+        lines: cardLines,
+      });
+      return interaction.editReply({
+        files: [new AttachmentBuilder(buf, { name: 'viola-lyrics.png' })],
+      });
     }
     if (action === 'prev') {
       session.page = Math.max(0, session.page - 1);
-      return interaction.update(buildLyricsEmbedAndComponents(session, player));
+      return interaction.update(toSafeDiscordPayload(buildLyricsEmbedAndComponents(session, player)));
     }
     if (action === 'next') {
       session.page += 1;
-      return interaction.update(buildLyricsEmbedAndComponents(session, player));
+      return interaction.update(toSafeDiscordPayload(buildLyricsEmbedAndComponents(session, player)));
     }
   }
 

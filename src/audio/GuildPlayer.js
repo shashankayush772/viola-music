@@ -177,6 +177,7 @@ class GuildPlayer {
       paused: false,
       filters,
     });
+    this.positionUpdatedAt = Date.now();
 
     if (!this.current || this.current.id !== track.id) return;
     await this.syncVoiceStatus();
@@ -385,6 +386,7 @@ class GuildPlayer {
 
     const node = this._getNode();
     await node.updatePlayer(this.guildId, { paused: this.paused });
+    this.onLyricSyncNeeded?.();
     await this.syncVoiceStatus();
     await this.refreshNowPlayingMessage(false);
     return this.paused;
@@ -401,6 +403,7 @@ class GuildPlayer {
     this.positionUpdatedAt = Date.now();
     const node = this._getNode();
     await node.updatePlayer(this.guildId, { position: posMs });
+    this.onLyricSyncNeeded?.();
     return true;
   }
 
