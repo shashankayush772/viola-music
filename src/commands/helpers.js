@@ -94,8 +94,8 @@ function buildLyricsEmbedAndComponents(session, player) {
 
   const isSynced = mode === 'synced' && data.synced.length > 0 && Boolean(player?.current);
   const subtitle = isSynced
-    ? `-# ${data.source.toLowerCase()} • ${liveActive ? '🟢 live sync' : 'paused sync'}${romanize ? ' • hinglish' : ''}`
-    : `-# ${data.source.toLowerCase()} • page ${safePage + 1}/${Math.max(1, pages.length)}${romanize ? ' • hinglish' : ''}`;
+    ? `-# viola lyrics • ${liveActive ? '<a:Heart_white:1523216574431891577> live sync' : '⏸️ paused sync'}${romanize ? ' • hinglish' : ''}`
+    : `-# viola lyrics • page ${safePage + 1}/${Math.max(1, pages.length)}${romanize ? ' • hinglish' : ''}`;
 
   const headerText = new TextDisplayBuilder().setContent(
     `### ${data.title} • ${data.artist}\n${subtitle}`
@@ -280,7 +280,7 @@ async function sendLyricsPanel(ctx, player, customQuery = null) {
 
   const sessionId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const useSynced = Boolean(!customQuery && track && data.synced.length > 0);
-  const sampleText = data.plain || data.synced.map((l) => l.text).join('\n');
+  const sampleText = `${data.plain || ''}\n${(data.synced || []).map((l) => l.text).join('\n')}`;
   const session = {
     id: sessionId,
     guildId: ctx.guildId,
