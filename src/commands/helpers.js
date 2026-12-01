@@ -94,7 +94,7 @@ function buildLyricsEmbedAndComponents(session, player) {
 
   const isSynced = mode === 'synced' && data.synced.length > 0 && Boolean(player?.current);
   const subtitle = isSynced
-    ? `-# viola lyrics • ${liveActive ? '<a:Heart_white:1523216574431891577> live sync' : '⏸️ paused sync'}${romanize ? ' • hinglish' : ''}`
+    ? `-# viola lyrics • ${liveActive ? '<a:waddle_duck:1075709016040288266> live sync' : '⏸️ paused sync'}${romanize ? ' • hinglish' : ''}`
     : `-# viola lyrics • page ${safePage + 1}/${Math.max(1, pages.length)}${romanize ? ' • hinglish' : ''}`;
 
   const headerText = new TextDisplayBuilder().setContent(
