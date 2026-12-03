@@ -46,6 +46,7 @@ class GuildPlayer {
     this.nowPlayingMessage = null;
     this.liveLyricsStop = null;
     this.onNowPlayingRender = null;
+    this._voiceBoundSessionKey = null;
   }
 
   _stopLiveLyrics() {
@@ -83,15 +84,94 @@ class GuildPlayer {
     return node;
   }
 
+  _isRecoverableNodeError(err) {
+    if (!err) return false;
+    if (err.isSessionNotFound || err.isNodeNotReady) return true;
+    if (err.status && err.status >= 500) return true;
+    if (/session not found|is not ready/i.test(err.message || '')) return true;
+    if (err.name === 'TimeoutError' || err.name === 'AbortError' || err.code === 'ECONNRESET') {
+      return true;
+    }
+    return false;
+  }
+
+  _buildVoicePayload() {
+    const voiceData = lavalinkManager.voiceStates.get(this.guildId);
+    if (!voiceData?.sessionId || !voiceData?.token || !voiceData?.endpoint) return null;
+    return {
+      token: voiceData.token,
+      endpoint: voiceData.endpoint,
+      sessionId: voiceData.sessionId,
+      channelId: voiceData.channelId || this.voiceChannelId,
+    };
+  }
+
+  async _updatePlayer(body, { ensureVoice = false, maxAttempts = 3 } = {}) {
+    let node = await lavalinkManager.ensureNodeForGuild(this.guildId, 5000);
+    if (!node) {
+      throw new Error('No Lavalink audio node is currently connected. Retrying automatically...');
+    }
+
+    const triedNodes = new Set();
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      let payload = body;
+      const sessionKey = `${node.name}:${node.sessionId}`;
+      const needsVoice =
+        !payload.voice &&
+        (attempt > 1 || ensureVoice || this._voiceBoundSessionKey !== sessionKey);
+      if (needsVoice) {
+        const voice = this._buildVoicePayload();
+        if (voice) {
+          payload = { ...payload, voice };
+        }
+      }
+
+      try {
+        const result = await node.updatePlayer(this.guildId, payload);
+        if (payload.voice) {
+          this._voiceBoundSessionKey = sessionKey;
+        }
+        return result;
+      } catch (err) {
+        if (attempt >= maxAttempts || !this._isRecoverableNodeError(err)) {
+          throw err;
+        }
+        const nextNode = await lavalinkManager.recoverGuildNode(
+          this.guildId,
+          node,
+          triedNodes,
+          5000
+        );
+        if (!nextNode) throw err;
+        node = nextNode;
+      }
+    }
+  }
+
   async connect(voiceChannel, textChannelId = null) {
     if (textChannelId) this.textChannelId = textChannelId;
 
     const guild = voiceChannel.guild;
-    const node = this._getNode();
+    const node = await lavalinkManager.ensureNodeForGuild(this.guildId, 5000);
+    if (!node) {
+      throw new Error('No Lavalink audio node is currently connected. Retrying automatically...');
+    }
 
     if (this.connected && this.voiceChannelId === voiceChannel.id) {
       const existingVoice = lavalinkManager.voiceStates.get(this.guildId);
       if (existingVoice?.sessionId && existingVoice?.token && existingVoice?.endpoint) {
+        const currentKey = `${node.name}:${node.sessionId}`;
+        if (this._voiceBoundSessionKey === currentKey) {
+          return existingVoice;
+        }
+        await this._updatePlayer({
+          voice: {
+            token: existingVoice.token,
+            endpoint: existingVoice.endpoint,
+            sessionId: existingVoice.sessionId,
+            channelId: existingVoice.channelId || voiceChannel.id,
+          },
+        });
         return existingVoice;
       }
     }
@@ -110,7 +190,7 @@ class GuildPlayer {
     });
 
     const voiceData = await lavalinkManager.waitForVoiceReady(guild.id, voiceChannel.id, 12000);
-    await node.updatePlayer(this.guildId, {
+    await this._updatePlayer({
       voice: {
         token: voiceData.token,
         endpoint: voiceData.endpoint,
@@ -127,18 +207,14 @@ class GuildPlayer {
     if (!this.connected || !voiceEntry?.sessionId || !voiceEntry?.token || !voiceEntry?.endpoint) {
       return;
     }
-    const node = lavalinkManager.getNodeForGuild(this.guildId);
-    if (!node) return;
-    await node
-      .updatePlayer(this.guildId, {
-        voice: {
-          token: voiceEntry.token,
-          endpoint: voiceEntry.endpoint,
-          sessionId: voiceEntry.sessionId,
-          channelId: voiceEntry.channelId || this.voiceChannelId,
-        },
-      })
-      .catch(() => {});
+    await this._updatePlayer({
+      voice: {
+        token: voiceEntry.token,
+        endpoint: voiceEntry.endpoint,
+        sessionId: voiceEntry.sessionId,
+        channelId: voiceEntry.channelId || this.voiceChannelId,
+      },
+    }).catch(() => {});
   }
 
   enqueue(tracks, { insertNext = false } = {}) {
@@ -153,7 +229,10 @@ class GuildPlayer {
     this._clearIdleLeaveTimer();
     this._stopLiveLyrics();
 
-    const node = this._getNode();
+    const node = await lavalinkManager.ensureNodeForGuild(this.guildId, 5000);
+    if (!node) {
+      throw new Error('No Lavalink audio node is currently connected. Retrying automatically...');
+    }
     this.current = track;
     this.paused = false;
     this.positionMs = Math.max(0, Math.round(seekSeconds * 1000));
@@ -170,7 +249,7 @@ class GuildPlayer {
       bassGain: this.bassGain,
     });
 
-    await node.updatePlayer(this.guildId, {
+    await this._updatePlayer({
       track: { encoded },
       position: this.positionMs,
       volume: this.volume,
@@ -250,25 +329,13 @@ class GuildPlayer {
         const altNode = lavalinkManager.getAlternativeNode(currentNode?.name);
         if (altNode) {
           lavalinkManager.guildNodes.set(this.guildId, altNode.name);
-          const voiceData = lavalinkManager.voiceStates.get(this.guildId);
-          if (voiceData?.sessionId && voiceData?.token && voiceData?.endpoint) {
-            await altNode.updatePlayer(this.guildId, {
-              voice: {
-                token: voiceData.token,
-                endpoint: voiceData.endpoint,
-                sessionId: voiceData.sessionId,
-                channelId: voiceData.channelId || this.voiceChannelId,
-              },
-            });
-          }
         }
         const encoded = await resolveEncodedTrack(
           failedTrack,
           altNode?.name || currentNode?.name,
           true
         );
-        const targetNode = this._getNode();
-        await targetNode.updatePlayer(this.guildId, {
+        await this._updatePlayer({
           track: { encoded },
           position: 0,
           volume: this.volume,
@@ -384,8 +451,7 @@ class GuildPlayer {
     this.paused = !this.paused;
     this.positionUpdatedAt = Date.now();
 
-    const node = this._getNode();
-    await node.updatePlayer(this.guildId, { paused: this.paused });
+    await this._updatePlayer({ paused: this.paused });
     this.onLyricSyncNeeded?.();
     await this.syncVoiceStatus();
     await this.refreshNowPlayingMessage(false);
@@ -401,8 +467,7 @@ class GuildPlayer {
     const posMs = Math.round(clampedSec * 1000);
     this.positionMs = posMs;
     this.positionUpdatedAt = Date.now();
-    const node = this._getNode();
-    await node.updatePlayer(this.guildId, { position: posMs });
+    await this._updatePlayer({ position: posMs });
     this.onLyricSyncNeeded?.();
     return true;
   }
@@ -411,7 +476,6 @@ class GuildPlayer {
     if (!FILTERS[filterId]) return false;
     this.filterId = filterId;
     if (this.current) {
-      const node = this._getNode();
       const filters = buildLavalinkFilters({
         quality: this.quality,
         filterId: this.filterId,
@@ -419,7 +483,7 @@ class GuildPlayer {
         pitch: this.pitch,
         bassGain: this.bassGain,
       });
-      await node.updatePlayer(this.guildId, { filters });
+      await this._updatePlayer({ filters });
       await this.refreshNowPlayingMessage(false);
     }
     return true;
@@ -434,7 +498,6 @@ class GuildPlayer {
       updateGuildSettings(this.guildId, { quality });
     }
     if (this.current) {
-      const node = this._getNode();
       const filters = buildLavalinkFilters({
         quality: this.quality,
         filterId: this.filterId,
@@ -442,7 +505,7 @@ class GuildPlayer {
         pitch: this.pitch,
         bassGain: this.bassGain,
       });
-      await node.updatePlayer(this.guildId, { filters });
+      await this._updatePlayer({ filters });
       await this.refreshNowPlayingMessage(false);
     }
   }
@@ -548,6 +611,7 @@ class GuildPlayer {
     }
 
     lavalinkManager.clearVoiceState(this.guildId);
+    this._voiceBoundSessionKey = null;
     this.connected = false;
     this.current = null;
     this.queue = [];
