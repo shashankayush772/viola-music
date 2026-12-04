@@ -173,6 +173,25 @@ function buildSlashCommands() {
       .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
       .addStringOption((o) => o.setName('symbol').setDescription('New prefix (e.g. ! or ?)').setRequired(true).setMaxLength(5)),
 
+    new SlashCommandBuilder()
+      .setName('noprefix')
+      .setDescription('Manage premium No-Prefix access for users (Bot Owner only)')
+      .addSubcommand((s) =>
+        s
+          .setName('add')
+          .setDescription('Allow a user to use bot commands without a prefix')
+          .addUserOption((o) => o.setName('user').setDescription('User to grant no-prefix access').setRequired(true))
+      )
+      .addSubcommand((s) =>
+        s
+          .setName('remove')
+          .setDescription('Revoke no-prefix access from a user')
+          .addUserOption((o) => o.setName('user').setDescription('User to revoke no-prefix access from').setRequired(true))
+      )
+      .addSubcommand((s) =>
+        s.setName('list').setDescription('View all users who have no-prefix access')
+      ),
+
     new SlashCommandBuilder().setName('settings').setDescription('Open server settings panel'),
     new SlashCommandBuilder().setName('stats').setDescription('Show bot ping, audio bitrate, active filter & resource stats'),
     new SlashCommandBuilder().setName('about').setDescription('Show bot info, developer credits, and support server'),

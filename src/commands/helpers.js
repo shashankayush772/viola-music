@@ -70,6 +70,43 @@ function ensureVoice(ctx, { requireSameVc = true } = {}) {
   return { ok: true, voiceChannel: vc };
 }
 
+async function isBotOwner(client, userId) {
+  if (!userId) return false;
+  const uid = String(userId);
+  const envOwners = (process.env.OWNER_IDS || process.env.OWNER_ID || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+  if (envOwners.includes(uid)) return true;
+
+  try {
+    if (client?.application && !client.application.owner) {
+      await client.application.fetch();
+    }
+    const owner = client?.application?.owner;
+    if (!owner) return false;
+    if (owner.members) {
+      return owner.members.has(uid) || String(owner.ownerId) === uid;
+    }
+    return String(owner.id) === uid;
+  } catch {
+    return false;
+  }
+}
+
+function buildStatusCard(text, accentColor = COLORS.SUCCESS, { ephemeral = false } = {}) {
+  const container = new ContainerBuilder()
+    .setAccentColor(accentColor)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
+
+  return {
+    components: [container],
+    flags: MessageFlags.IsComponentsV2,
+    allowedMentions: { parse: [] },
+    ...(ephemeral ? { ephemeral: true } : {}),
+  };
+}
+
 function savePendingSearch(userId, tracks) {
   const key = `${userId}:${Date.now()}`;
   pendingSearches.set(key, tracks);
@@ -402,6 +439,8 @@ module.exports = {
   getOrCreatePlayer,
   checkDjPermission,
   ensureVoice,
+  isBotOwner,
+  buildStatusCard,
   savePendingSearch,
   takePendingSearch,
   buildLyricsEmbedAndComponents,

@@ -14,7 +14,13 @@ const {
   searchTracks,
 } = require('../audio/Resolver');
 const { AUDIO_QUALITIES, COLORS, FILTERS } = require('../config/constants');
-const { getGuildSettings, updateGuildSettings } = require('../db/database');
+const {
+  addNoPrefixUser,
+  getGuildSettings,
+  getNoPrefixUsers,
+  removeNoPrefixUser,
+  updateGuildSettings,
+} = require('../db/database');
 const {
   buildHelpPayload,
   buildNowPlayingPayload,
@@ -22,10 +28,12 @@ const {
   buildSettingsPayload,
 } = require('../ui/PlayerComponents');
 const {
+  buildStatusCard,
   checkDjPermission,
   ensureVoice,
   getOrCreatePlayer,
   getPlayer,
+  isBotOwner,
   players,
   savePendingSearch,
   sendLyricsPanel,
@@ -54,6 +62,7 @@ const PREFIX_ALIASES = {
   inv: 'invite',
   inviite: 'invite',
   h: 'help',
+  nopre: 'noprefix',
 };
 
 function buildInviteUrl(client) {
@@ -607,6 +616,118 @@ const commandHandlers = {
     return ctx.reply({ content: `✅ Server prefix changed to \`${symbol}\`` });
   },
 
+  async noprefix(ctx, opts) {
+    if (!(await isBotOwner(ctx.client, ctx.user.id))) {
+      return ctx.reply(
+        buildStatusCard('🔒 Only the bot owner can manage No-Prefix access.', COLORS.ERROR, {
+          ephemeral: true,
+        })
+      );
+    }
+
+    const rawSub = (opts.getSubcommand() || opts.args?.[0] || '').toLowerCase();
+    const action =
+      ['add', 'give', 'enable', '+'].includes(rawSub)
+        ? 'add'
+        : ['remove', 'rm', 'del', 'delete', 'revoke', '-'].includes(rawSub)
+          ? 'remove'
+          : ['list', 'ls', 'show', ''].includes(rawSub)
+            ? 'list'
+            : null;
+
+    if (!action) {
+      return ctx.reply(
+        buildStatusCard(
+          '❓ Usage: `noprefix add @user` • `noprefix remove @user` • `noprefix list`',
+          COLORS.WARNING,
+          { ephemeral: true }
+        )
+      );
+    }
+
+    if (action === 'list') {
+      const users = getNoPrefixUsers();
+      if (users.length === 0) {
+        return ctx.reply(
+          buildStatusCard(
+            'ℹ️ No users currently have no-prefix access.\n-# Use `noprefix add @user` or `/noprefix add` to grant access.',
+            COLORS.PRIMARY
+          )
+        );
+      }
+      const lines = users
+        .slice(0, 25)
+        .map((u, idx) => `${idx + 1}. <@${u.userId}> • added <t:${Math.floor(u.addedAt / 1000)}:R>`)
+        .join('\n');
+      const more = users.length > 25 ? `\n-# ...and ${users.length - 25} more` : '';
+      return ctx.reply(
+        buildStatusCard(
+          `👑 **No-Prefix Users (${users.length})**\n${lines}${more}`,
+          COLORS.PRIMARY
+        )
+      );
+    }
+
+    const slashUser = opts.getUser?.('user');
+    let targetId = slashUser?.id || null;
+    if (slashUser?.bot) {
+      return ctx.reply(
+        buildStatusCard('⚠️ Bots cannot be granted no-prefix access.', COLORS.WARNING, {
+          ephemeral: true,
+        })
+      );
+    }
+
+    if (!targetId) {
+      const rawTarget = (opts.args?.[1] || '').trim();
+      if (/^(me|self)$/i.test(rawTarget)) {
+        targetId = ctx.user.id;
+      } else {
+        const mentionMatch = rawTarget.match(/^<@!?(\d{17,20})>$/);
+        if (mentionMatch) {
+          targetId = mentionMatch[1];
+        } else if (/^\d{17,20}$/.test(rawTarget)) {
+          targetId = rawTarget;
+        }
+      }
+    }
+
+    if (!targetId) {
+      return ctx.reply(
+        buildStatusCard(
+          `❓ Mention a valid user or ID.\n-# Example: \`noprefix ${action} @user\``,
+          COLORS.WARNING,
+          { ephemeral: true }
+        )
+      );
+    }
+
+    if (action === 'add') {
+      const res = addNoPrefixUser(targetId, ctx.user.id);
+      if (!res.added) {
+        return ctx.reply(
+          buildStatusCard(`⚠️ <@${targetId}> already can skip the prefix.`, COLORS.WARNING)
+        );
+      }
+      return ctx.reply(
+        buildStatusCard(
+          `✅ <@${targetId}> can now skip the prefix.\n-# premium no-prefix • run commands directly without a prefix`,
+          COLORS.SUCCESS
+        )
+      );
+    }
+
+    const res = removeNoPrefixUser(targetId);
+    if (!res.removed) {
+      return ctx.reply(
+        buildStatusCard(`⚠️ <@${targetId}> does not have no-prefix access.`, COLORS.WARNING)
+      );
+    }
+    return ctx.reply(
+      buildStatusCard(`❌ <@${targetId}> can no longer skip the prefix.`, COLORS.ERROR)
+    );
+  },
+
   async settings(ctx) {
     const player = getPlayer(ctx.guildId);
     return ctx.reply(buildSettingsPayload(ctx.guildId, player));
@@ -723,6 +844,7 @@ function makeSlashOptionReader(interaction) {
     getNumber: (name) => interaction.options.getNumber(name),
     getAttachment: (name) => interaction.options.getAttachment(name),
     getRole: (name) => interaction.options.getRole(name),
+    getUser: (name) => interaction.options.getUser(name),
     getSubcommand: () => {
       try {
         return interaction.options.getSubcommand(false);
@@ -746,15 +868,21 @@ function makePrefixOptionReader(args) {
     getNumber: () => (args[0] !== undefined ? Number.parseFloat(args[0]) : null),
     getAttachment: () => null,
     getRole: () => null,
+    getUser: () => null,
     getSubcommand: () => null,
   };
 }
 
-async function dispatchCommand(name, ctx, optReader) {
+function resolveCommandName(name) {
+  if (!name) return null;
   const canonical = PREFIX_ALIASES[name] || name;
-  const handler = commandHandlers[canonical];
-  if (!handler) return false;
-  await handler(ctx, optReader);
+  return commandHandlers[canonical] ? canonical : null;
+}
+
+async function dispatchCommand(name, ctx, optReader) {
+  const canonical = resolveCommandName(name);
+  if (!canonical) return false;
+  await commandHandlers[canonical](ctx, optReader);
   return true;
 }
 
@@ -763,5 +891,6 @@ module.exports = {
   PREFIX_ALIASES,
   makeSlashOptionReader,
   makePrefixOptionReader,
+  resolveCommandName,
   dispatchCommand,
 };

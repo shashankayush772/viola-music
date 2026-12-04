@@ -1,19 +1,21 @@
 require('dotenv/config');
 
 const { ActivityType, Client, Events, GatewayIntentBits, MessageFlags, REST, Routes } = require('discord.js');
-const { getAll247Guilds, getGuildSettings, initDatabase } = require('./db/database');
+const { getAll247Guilds, getGuildSettings, hasNoPrefix, initDatabase } = require('./db/database');
 const { lavalinkManager } = require('./audio/LavalinkManager');
 const { buildSlashCommands } = require('./commands/slashDefinitions');
 const {
   dispatchCommand,
   makePrefixOptionReader,
   makeSlashOptionReader,
+  resolveCommandName,
 } = require('./commands/commandHandlers');
 const {
   createInteractionContext,
   createMessageContext,
   getOrCreatePlayer,
   getPlayer,
+  isBotOwner,
   players,
 } = require('./commands/helpers');
 const {
@@ -112,6 +114,7 @@ async function restore247Connections() {
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`🎶 Logged in as ${readyClient.user.tag} (${readyClient.guilds.cache.size} servers)`);
 
+  await readyClient.application?.fetch().catch(() => {});
   startRotatingPresence(readyClient);
 
   await lavalinkManager.init(readyClient.user.id);
@@ -198,7 +201,18 @@ client.on(Events.MessageCreate, async (message) => {
     raw = content.slice(prefix.length).trim();
     if (!raw) return;
   } else {
-    return;
+    if (!content) return;
+    const firstWord = content.split(/\s+/)[0].toLowerCase();
+    const canonical = resolveCommandName(firstWord);
+    if (!canonical) return;
+
+    if (hasNoPrefix(message.author.id)) {
+      raw = content;
+    } else if (canonical === 'noprefix' && (await isBotOwner(client, message.author.id))) {
+      raw = content;
+    } else {
+      return;
+    }
   }
 
   const parts = raw.split(/\s+/);

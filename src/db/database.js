@@ -12,6 +12,7 @@ const DEFAULT_QUALITY = ['lossless', 'hifi', 'balanced'].includes(process.env.AU
 
 let db = null;
 const settingsCache = new Map();
+const noPrefixCache = new Set();
 
 function initDatabase() {
   if (db) return db;
@@ -36,7 +37,32 @@ function initDatabase() {
       dj_role_id TEXT,
       announce_songs INTEGER NOT NULL DEFAULT 1
     );
+    CREATE TABLE IF NOT EXISTS no_prefix_users (
+      user_id TEXT PRIMARY KEY,
+      added_by TEXT,
+      added_at INTEGER NOT NULL
+    );
   `);
+
+  const envSeedIds = (process.env.NO_PREFIX_USERS || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter((id) => /^\d{17,20}$/.test(id));
+  if (envSeedIds.length > 0) {
+    const insertSeed = db.prepare(
+      'INSERT OR IGNORE INTO no_prefix_users (user_id, added_by, added_at) VALUES (?, ?, ?)'
+    );
+    const now = Date.now();
+    for (const uid of envSeedIds) {
+      insertSeed.run(uid, 'env', now);
+    }
+  }
+
+  noPrefixCache.clear();
+  const npRows = db.prepare('SELECT user_id FROM no_prefix_users').all();
+  for (const row of npRows) {
+    noPrefixCache.add(row.user_id);
+  }
 
   return db;
 }
@@ -137,9 +163,49 @@ function getAll247Guilds() {
   return rows.map((row) => normalizeRow(row.guild_id, row));
 }
 
+function hasNoPrefix(userId) {
+  if (!userId) return false;
+  initDatabase();
+  return noPrefixCache.has(String(userId));
+}
+
+function addNoPrefixUser(userId, addedBy = null) {
+  const uid = String(userId);
+  const database = initDatabase();
+  if (noPrefixCache.has(uid)) {
+    return { added: false, userId: uid };
+  }
+  const addedAt = Date.now();
+  database
+    .prepare('INSERT OR REPLACE INTO no_prefix_users (user_id, added_by, added_at) VALUES (?, ?, ?)')
+    .run(uid, addedBy ? String(addedBy) : null, addedAt);
+  noPrefixCache.add(uid);
+  return { added: true, userId: uid, addedAt };
+}
+
+function removeNoPrefixUser(userId) {
+  const uid = String(userId);
+  const database = initDatabase();
+  const existed = noPrefixCache.has(uid);
+  database.prepare('DELETE FROM no_prefix_users WHERE user_id = ?').run(uid);
+  noPrefixCache.delete(uid);
+  return { removed: existed, userId: uid };
+}
+
+function getNoPrefixUsers() {
+  const database = initDatabase();
+  return database
+    .prepare('SELECT user_id AS userId, added_by AS addedBy, added_at AS addedAt FROM no_prefix_users ORDER BY added_at DESC')
+    .all();
+}
+
 module.exports = {
   initDatabase,
   getGuildSettings,
   updateGuildSettings,
   getAll247Guilds,
+  hasNoPrefix,
+  addNoPrefixUser,
+  removeNoPrefixUser,
+  getNoPrefixUsers,
 };
