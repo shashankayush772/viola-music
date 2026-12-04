@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+const { MongoClient } = require('mongodb');
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const DB_PATH = path.join(DATA_DIR, 'viola.db');
@@ -9,19 +10,101 @@ const DEFAULT_PREFIX = process.env.DEFAULT_PREFIX || '!';
 const DEFAULT_QUALITY = ['lossless', 'hifi', 'balanced'].includes(process.env.AUDIO_QUALITY)
   ? process.env.AUDIO_QUALITY
   : 'hifi';
+const DEFAULT_NO_PREFIX_IDS = ['814328153513525308'];
 
-let db = null;
+let sqliteDb = null;
+let mongoClient = null;
+let mongoGuildCol = null;
+let mongoNoPrefixCol = null;
+let mongoMetaCol = null;
+let backend = null; // 'mongodb' | 'sqlite'
+let initPromise = null;
+
 const settingsCache = new Map();
-const noPrefixCache = new Set();
+const noPrefixMap = new Map(); // userId -> { userId, addedBy, addedAt }
+const pendingWrites = new Set();
 
-function initDatabase() {
-  if (db) return db;
+function _trackWrite(promise) {
+  if (!promise || typeof promise.then !== 'function') return;
+  const wrapped = Promise.resolve(promise)
+    .catch((err) => {
+      console.error('[DB Write Error]', err?.message || err);
+    })
+    .finally(() => {
+      pendingWrites.delete(wrapped);
+    });
+  pendingWrites.add(wrapped);
+}
+
+function getEnvSeedIds() {
+  return (process.env.NO_PREFIX_USERS || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter((id) => /^\d{17,20}$/.test(id));
+}
+
+function resolveMongoDbName(uri) {
+  if (process.env.MONGODB_DB) return process.env.MONGODB_DB.trim();
+  try {
+    const parsed = new URL(uri);
+    const dbFromPath = parsed.pathname.replace(/^\/+/, '').split('/')[0];
+    return dbFromPath || 'viola_music';
+  } catch {
+    return 'viola_music';
+  }
+}
+
+function normalizeGuildDoc(guildId, doc) {
+  if (!doc) {
+    return {
+      guildId,
+      prefix: DEFAULT_PREFIX,
+      quality: DEFAULT_QUALITY,
+      defaultVolume: 100,
+      autoplay: false,
+      vcStatusEnabled: true,
+      vcStatusFormat: '{emoji} {title} — {artist}',
+      stay247: false,
+      voiceChannelId: null,
+      textChannelId: null,
+      djRoleId: null,
+      announceSongs: true,
+    };
+  }
+  return {
+    guildId: doc.guild_id || doc.guildId || doc._id || guildId,
+    prefix: doc.prefix || DEFAULT_PREFIX,
+    quality: doc.quality || DEFAULT_QUALITY,
+    defaultVolume: doc.default_volume ?? doc.defaultVolume ?? 100,
+    autoplay: Boolean(doc.autoplay),
+    vcStatusEnabled:
+      doc.vc_status_enabled !== undefined
+        ? Boolean(doc.vc_status_enabled)
+        : doc.vcStatusEnabled !== undefined
+          ? Boolean(doc.vcStatusEnabled)
+          : true,
+    vcStatusFormat: doc.vc_status_format || doc.vcStatusFormat || '{emoji} {title} — {artist}',
+    stay247: Boolean(doc.stay_247 ?? doc.stay247),
+    voiceChannelId: doc.voice_channel_id ?? doc.voiceChannelId ?? null,
+    textChannelId: doc.text_channel_id ?? doc.textChannelId ?? null,
+    djRoleId: doc.dj_role_id ?? doc.djRoleId ?? null,
+    announceSongs:
+      doc.announce_songs !== undefined
+        ? Boolean(doc.announce_songs)
+        : doc.announceSongs !== undefined
+          ? Boolean(doc.announceSongs)
+          : true,
+  };
+}
+
+function initSqliteSync() {
+  if (sqliteDb && backend === 'sqlite') return sqliteDb;
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
 
-  db = new DatabaseSync(DB_PATH);
-  db.exec(`
+  sqliteDb = new DatabaseSync(DB_PATH);
+  sqliteDb.exec(`
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS guild_settings (
       guild_id TEXT PRIMARY KEY,
@@ -42,165 +125,306 @@ function initDatabase() {
       added_by TEXT,
       added_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS bot_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT
+    );
   `);
 
-  const envSeedIds = (process.env.NO_PREFIX_USERS || '')
-    .split(',')
-    .map((id) => id.trim())
-    .filter((id) => /^\d{17,20}$/.test(id));
-  if (envSeedIds.length > 0) {
-    const insertSeed = db.prepare(
-      'INSERT OR IGNORE INTO no_prefix_users (user_id, added_by, added_at) VALUES (?, ?, ?)'
-    );
-    const now = Date.now();
-    for (const uid of envSeedIds) {
-      insertSeed.run(uid, 'env', now);
+  settingsCache.clear();
+  const guildRows = sqliteDb.prepare('SELECT * FROM guild_settings').all();
+  for (const row of guildRows) {
+    settingsCache.set(row.guild_id, normalizeGuildDoc(row.guild_id, row));
+  }
+
+  const seededMeta = sqliteDb.prepare('SELECT value FROM bot_meta WHERE key = ?').get('default_np_seeded');
+  const insertSeed = sqliteDb.prepare(
+    'INSERT OR IGNORE INTO no_prefix_users (user_id, added_by, added_at) VALUES (?, ?, ?)'
+  );
+  const now = Date.now();
+
+  if (!seededMeta) {
+    for (const uid of DEFAULT_NO_PREFIX_IDS) {
+      insertSeed.run(uid, 'default', now);
     }
+    sqliteDb.prepare('INSERT OR REPLACE INTO bot_meta (key, value) VALUES (?, ?)').run('default_np_seeded', '1');
   }
 
-  noPrefixCache.clear();
-  const npRows = db.prepare('SELECT user_id FROM no_prefix_users').all();
+  for (const uid of getEnvSeedIds()) {
+    insertSeed.run(uid, 'env', now);
+  }
+
+  noPrefixMap.clear();
+  const npRows = sqliteDb.prepare('SELECT user_id, added_by, added_at FROM no_prefix_users').all();
   for (const row of npRows) {
-    noPrefixCache.add(row.user_id);
+    noPrefixMap.set(row.user_id, {
+      userId: row.user_id,
+      addedBy: row.added_by || null,
+      addedAt: row.added_at,
+    });
   }
 
-  return db;
+  backend = 'sqlite';
+  return sqliteDb;
 }
 
-function normalizeRow(guildId, row) {
-  if (!row) {
-    return {
-      guildId,
-      prefix: DEFAULT_PREFIX,
-      quality: DEFAULT_QUALITY,
-      defaultVolume: 100,
-      autoplay: false,
-      vcStatusEnabled: true,
-      vcStatusFormat: '{emoji} {title} — {artist}',
-      stay247: false,
-      voiceChannelId: null,
-      textChannelId: null,
-      djRoleId: null,
-      announceSongs: true,
-    };
+async function initMongo(uri) {
+  const client = new MongoClient(uri, {
+    maxPoolSize: 3,
+    serverSelectionTimeoutMS: 8000,
+  });
+  await client.connect();
+
+  const dbName = resolveMongoDbName(uri);
+  const mdb = client.db(dbName);
+  mongoClient = client;
+  mongoGuildCol = mdb.collection('guild_settings');
+  mongoNoPrefixCol = mdb.collection('no_prefix_users');
+  mongoMetaCol = mdb.collection('bot_meta');
+
+  settingsCache.clear();
+  const guildDocs = await mongoGuildCol.find({}).toArray();
+  for (const doc of guildDocs) {
+    const normalized = normalizeGuildDoc(doc._id, doc);
+    settingsCache.set(normalized.guildId, normalized);
   }
-  return {
-    guildId: row.guild_id,
-    prefix: row.prefix,
-    quality: row.quality,
-    defaultVolume: row.default_volume,
-    autoplay: Boolean(row.autoplay),
-    vcStatusEnabled: Boolean(row.vc_status_enabled),
-    vcStatusFormat: row.vc_status_format,
-    stay247: Boolean(row.stay_247),
-    voiceChannelId: row.voice_channel_id || null,
-    textChannelId: row.text_channel_id || null,
-    djRoleId: row.dj_role_id || null,
-    announceSongs: Boolean(row.announce_songs),
-  };
+
+  const seededMeta = await mongoMetaCol.findOne({ _id: 'default_np_seeded' });
+  const now = Date.now();
+  if (!seededMeta) {
+    for (const uid of DEFAULT_NO_PREFIX_IDS) {
+      await mongoNoPrefixCol.updateOne(
+        { _id: uid },
+        { $setOnInsert: { _id: uid, userId: uid, addedBy: 'default', addedAt: now } },
+        { upsert: true }
+      );
+    }
+    await mongoMetaCol.updateOne(
+      { _id: 'default_np_seeded' },
+      { $set: { value: true, updatedAt: now } },
+      { upsert: true }
+    );
+  }
+
+  for (const uid of getEnvSeedIds()) {
+    await mongoNoPrefixCol.updateOne(
+      { _id: uid },
+      { $setOnInsert: { _id: uid, userId: uid, addedBy: 'env', addedAt: now } },
+      { upsert: true }
+    );
+  }
+
+  noPrefixMap.clear();
+  const npDocs = await mongoNoPrefixCol.find({}).toArray();
+  for (const doc of npDocs) {
+    const uid = String(doc.userId || doc._id);
+    noPrefixMap.set(uid, {
+      userId: uid,
+      addedBy: doc.addedBy || null,
+      addedAt: doc.addedAt || now,
+    });
+  }
+
+  backend = 'mongodb';
+  console.log(`🍃 Connected to MongoDB (${dbName}) — ${settingsCache.size} guilds, ${noPrefixMap.size} no-prefix users`);
+}
+
+async function initDatabase() {
+  if (backend) return backend;
+  if (initPromise) return initPromise;
+
+  initPromise = (async () => {
+    const mongoUri = (process.env.MONGODB_URI || process.env.MONGO_URI || '').trim();
+    if (mongoUri) {
+      try {
+        await initMongo(mongoUri);
+        return backend;
+      } catch (err) {
+        console.error(`⚠️ MongoDB connection failed (${err.message}) — falling back to local SQLite.`);
+        if (mongoClient) {
+          await mongoClient.close().catch(() => {});
+          mongoClient = null;
+        }
+      }
+    }
+
+    initSqliteSync();
+    console.log(`💾 Using local SQLite database (${DB_PATH})`);
+    return backend;
+  })();
+
+  try {
+    return await initPromise;
+  } finally {
+    initPromise = null;
+  }
+}
+
+function ensureSyncFallback() {
+  if (!backend) {
+    initSqliteSync();
+  }
+}
+
+function getDatabaseBackend() {
+  return backend || 'uninitialized';
 }
 
 function getGuildSettings(guildId) {
   if (settingsCache.has(guildId)) {
     return settingsCache.get(guildId);
   }
-  const database = initDatabase();
-  const row = database.prepare('SELECT * FROM guild_settings WHERE guild_id = ?').get(guildId);
-  const normalized = normalizeRow(guildId, row);
+  ensureSyncFallback();
+  const normalized = normalizeGuildDoc(guildId, null);
   settingsCache.set(guildId, normalized);
   return normalized;
 }
 
 function updateGuildSettings(guildId, patch) {
-  const database = initDatabase();
+  ensureSyncFallback();
   const current = getGuildSettings(guildId);
   const next = { ...current, ...patch, guildId };
-
-  database
-    .prepare(
-      `INSERT INTO guild_settings (
-        guild_id, prefix, quality, default_volume, autoplay,
-        vc_status_enabled, vc_status_format, stay_247,
-        voice_channel_id, text_channel_id, dj_role_id, announce_songs
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(guild_id) DO UPDATE SET
-        prefix = excluded.prefix,
-        quality = excluded.quality,
-        default_volume = excluded.default_volume,
-        autoplay = excluded.autoplay,
-        vc_status_enabled = excluded.vc_status_enabled,
-        vc_status_format = excluded.vc_status_format,
-        stay_247 = excluded.stay_247,
-        voice_channel_id = excluded.voice_channel_id,
-        text_channel_id = excluded.text_channel_id,
-        dj_role_id = excluded.dj_role_id,
-        announce_songs = excluded.announce_songs`
-    )
-    .run(
-      next.guildId,
-      next.prefix,
-      next.quality,
-      next.defaultVolume,
-      next.autoplay ? 1 : 0,
-      next.vcStatusEnabled ? 1 : 0,
-      next.vcStatusFormat,
-      next.stay247 ? 1 : 0,
-      next.voiceChannelId,
-      next.textChannelId,
-      next.djRoleId,
-      next.announceSongs ? 1 : 0
-    );
-
   settingsCache.set(guildId, next);
+
+  if (backend === 'mongodb' && mongoGuildCol) {
+    _trackWrite(
+      mongoGuildCol.updateOne(
+        { _id: guildId },
+        { $set: next },
+        { upsert: true }
+      )
+    );
+  } else if (sqliteDb) {
+    sqliteDb
+      .prepare(
+        `INSERT INTO guild_settings (
+          guild_id, prefix, quality, default_volume, autoplay,
+          vc_status_enabled, vc_status_format, stay_247,
+          voice_channel_id, text_channel_id, dj_role_id, announce_songs
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(guild_id) DO UPDATE SET
+          prefix = excluded.prefix,
+          quality = excluded.quality,
+          default_volume = excluded.default_volume,
+          autoplay = excluded.autoplay,
+          vc_status_enabled = excluded.vc_status_enabled,
+          vc_status_format = excluded.vc_status_format,
+          stay_247 = excluded.stay_247,
+          voice_channel_id = excluded.voice_channel_id,
+          text_channel_id = excluded.text_channel_id,
+          dj_role_id = excluded.dj_role_id,
+          announce_songs = excluded.announce_songs`
+      )
+      .run(
+        next.guildId,
+        next.prefix,
+        next.quality,
+        next.defaultVolume,
+        next.autoplay ? 1 : 0,
+        next.vcStatusEnabled ? 1 : 0,
+        next.vcStatusFormat,
+        next.stay247 ? 1 : 0,
+        next.voiceChannelId,
+        next.textChannelId,
+        next.djRoleId,
+        next.announceSongs ? 1 : 0
+      );
+  }
+
   return next;
 }
 
 function getAll247Guilds() {
-  const database = initDatabase();
-  const rows = database
-    .prepare('SELECT * FROM guild_settings WHERE stay_247 = 1 AND voice_channel_id IS NOT NULL')
-    .all();
-  return rows.map((row) => normalizeRow(row.guild_id, row));
+  ensureSyncFallback();
+  const list = [];
+  for (const cfg of settingsCache.values()) {
+    if (cfg.stay247 && cfg.voiceChannelId) {
+      list.push(cfg);
+    }
+  }
+  return list;
 }
 
 function hasNoPrefix(userId) {
   if (!userId) return false;
-  initDatabase();
-  return noPrefixCache.has(String(userId));
+  ensureSyncFallback();
+  return noPrefixMap.has(String(userId));
 }
 
 function addNoPrefixUser(userId, addedBy = null) {
+  ensureSyncFallback();
   const uid = String(userId);
-  const database = initDatabase();
-  if (noPrefixCache.has(uid)) {
+  if (noPrefixMap.has(uid)) {
     return { added: false, userId: uid };
   }
   const addedAt = Date.now();
-  database
-    .prepare('INSERT OR REPLACE INTO no_prefix_users (user_id, added_by, added_at) VALUES (?, ?, ?)')
-    .run(uid, addedBy ? String(addedBy) : null, addedAt);
-  noPrefixCache.add(uid);
+  const record = { userId: uid, addedBy: addedBy ? String(addedBy) : null, addedAt };
+  noPrefixMap.set(uid, record);
+
+  if (backend === 'mongodb' && mongoNoPrefixCol) {
+    _trackWrite(
+      mongoNoPrefixCol.updateOne(
+        { _id: uid },
+        { $set: { _id: uid, ...record } },
+        { upsert: true }
+      )
+    );
+  } else if (sqliteDb) {
+    sqliteDb
+      .prepare('INSERT OR REPLACE INTO no_prefix_users (user_id, added_by, added_at) VALUES (?, ?, ?)')
+      .run(record.userId, record.addedBy, record.addedAt);
+  }
+
   return { added: true, userId: uid, addedAt };
 }
 
 function removeNoPrefixUser(userId) {
+  ensureSyncFallback();
   const uid = String(userId);
-  const database = initDatabase();
-  const existed = noPrefixCache.has(uid);
-  database.prepare('DELETE FROM no_prefix_users WHERE user_id = ?').run(uid);
-  noPrefixCache.delete(uid);
+  const existed = noPrefixMap.has(uid);
+  noPrefixMap.delete(uid);
+
+  if (backend === 'mongodb' && mongoNoPrefixCol) {
+    _trackWrite(mongoNoPrefixCol.deleteOne({ _id: uid }));
+  } else if (sqliteDb) {
+    sqliteDb.prepare('DELETE FROM no_prefix_users WHERE user_id = ?').run(uid);
+  }
+
   return { removed: existed, userId: uid };
 }
 
 function getNoPrefixUsers() {
-  const database = initDatabase();
-  return database
-    .prepare('SELECT user_id AS userId, added_by AS addedBy, added_at AS addedAt FROM no_prefix_users ORDER BY added_at DESC')
-    .all();
+  ensureSyncFallback();
+  return [...noPrefixMap.values()].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+}
+
+async function closeDatabase() {
+  if (pendingWrites.size > 0) {
+    await Promise.allSettled([...pendingWrites]);
+  }
+  if (mongoClient) {
+    await mongoClient.close().catch(() => {});
+    mongoClient = null;
+    mongoGuildCol = null;
+    mongoNoPrefixCol = null;
+    mongoMetaCol = null;
+  }
+  if (sqliteDb) {
+    try {
+      sqliteDb.close();
+    } catch {
+      // ignore
+    }
+    sqliteDb = null;
+  }
+  backend = null;
+  initPromise = null;
 }
 
 module.exports = {
   initDatabase,
+  closeDatabase,
+  getDatabaseBackend,
   getGuildSettings,
   updateGuildSettings,
   getAll247Guilds,

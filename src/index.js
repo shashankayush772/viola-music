@@ -1,7 +1,7 @@
 require('dotenv/config');
 
 const { ActivityType, Client, Events, GatewayIntentBits, MessageFlags, REST, Routes } = require('discord.js');
-const { getAll247Guilds, getGuildSettings, hasNoPrefix, initDatabase } = require('./db/database');
+const { closeDatabase, getAll247Guilds, getGuildSettings, hasNoPrefix, initDatabase } = require('./db/database');
 const { lavalinkManager } = require('./audio/LavalinkManager');
 const { buildSlashCommands } = require('./commands/slashDefinitions');
 const {
@@ -29,8 +29,6 @@ if (!token || token === 'your_discord_bot_token_here') {
   console.error('❌ Missing DISCORD_TOKEN in .env! Copy .env.example to .env and add your bot token.');
   process.exit(1);
 }
-
-initDatabase();
 
 const client = new Client({
   intents: [
@@ -114,7 +112,7 @@ async function restore247Connections() {
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`🎶 Logged in as ${readyClient.user.tag} (${readyClient.guilds.cache.size} servers)`);
 
-  await readyClient.application?.fetch().catch(() => {});
+  await readyClient.application?.fetch().catch(() => { });
   startRotatingPresence(readyClient);
 
   await lavalinkManager.init(readyClient.user.id);
@@ -145,7 +143,7 @@ lavalinkManager.on('dispatch', (node, payload) => {
 lavalinkManager.on('voiceServerUpdate', (guildId, voiceEntry) => {
   const player = getPlayer(guildId);
   if (player) {
-    player.sendVoiceUpdateToLavalink(voiceEntry).catch(() => {});
+    player.sendVoiceUpdateToLavalink(voiceEntry).catch(() => { });
   }
 });
 
@@ -170,9 +168,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
     console.error('[Interaction Error]', err);
     const msg = `❌ Something went wrong: \`${err.message || 'Unknown error'}\``;
     if (interaction.deferred || interaction.replied) {
-      await interaction.followUp({ content: msg, flags: MessageFlags.Ephemeral }).catch(() => {});
+      await interaction.followUp({ content: msg, flags: MessageFlags.Ephemeral }).catch(() => { });
     } else {
-      await interaction.reply({ content: msg, flags: MessageFlags.Ephemeral }).catch(() => {});
+      await interaction.reply({ content: msg, flags: MessageFlags.Ephemeral }).catch(() => { });
     }
   }
 });
@@ -194,7 +192,7 @@ client.on(Events.MessageCreate, async (message) => {
         .reply(
           `🎶 Hey! My prefix here is \`${prefix}\` — try \`/play\`, \`${prefix}play <song>\`, or \`@${client.user.username} play <song>\`. Run \`/help\` for all commands!`
         )
-        .catch(() => {});
+        .catch(() => { });
       return;
     }
   } else if (content.startsWith(prefix)) {
@@ -224,7 +222,7 @@ client.on(Events.MessageCreate, async (message) => {
     await dispatchCommand(cmdName, ctx, reader);
   } catch (err) {
     console.error('[Prefix Command Error]', err);
-    await message.reply(`❌ Error: \`${err.message || 'Unknown error'}\``).catch(() => {});
+    await message.reply(`❌ Error: \`${err.message || 'Unknown error'}\``).catch(() => { });
   }
 });
 
@@ -294,6 +292,7 @@ async function shutdown() {
   }
   lavalinkManager.destroyAll();
   client.destroy();
+  await closeDatabase().catch(() => { });
   process.exit(0);
 }
 
@@ -303,4 +302,10 @@ process.on('unhandledRejection', (err) => {
   console.error('[Unhandled Rejection]', err);
 });
 
-client.login(token);
+(async () => {
+  await initDatabase();
+  await client.login(token);
+})().catch((err) => {
+  console.error('❌ Failed to start Viola Music:', err);
+  process.exit(1);
+});

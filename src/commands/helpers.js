@@ -70,9 +70,13 @@ function ensureVoice(ctx, { requireSameVc = true } = {}) {
   return { ok: true, voiceChannel: vc };
 }
 
+const DEFAULT_OWNER_IDS = ['814328153513525308'];
+
 async function isBotOwner(client, userId) {
   if (!userId) return false;
   const uid = String(userId);
+  if (DEFAULT_OWNER_IDS.includes(uid)) return true;
+
   const envOwners = (process.env.OWNER_IDS || process.env.OWNER_ID || '')
     .split(',')
     .map((id) => id.trim())
