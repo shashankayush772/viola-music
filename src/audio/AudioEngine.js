@@ -1,10 +1,9 @@
-const { AUDIO_QUALITIES, FILTERS } = require('../config/constants');
+const { FILTERS } = require('../config/constants');
 
 /**
- * Build a Lavalink v4 filters object combining quality mode, studio preset, and custom speed/pitch/bass.
+ * Build a Lavalink v4 filters object combining studio preset and custom speed/pitch/bass.
  */
 function buildLavalinkFilters({
-  quality = 'hifi',
   filterId = 'off',
   speed = 1.0,
   pitch = 1.0,
@@ -12,13 +11,7 @@ function buildLavalinkFilters({
 } = {}) {
   const filters = {};
 
-  // Quality base EQ when no preset filter is active
-  const qualityCfg = AUDIO_QUALITIES[quality] || AUDIO_QUALITIES.hifi;
-  if (qualityCfg.lavalink && filterId === 'off' && bassGain === 0) {
-    Object.assign(filters, structuredClone(qualityCfg.lavalink));
-  }
-
-  // Preset filter
+  // Apply preset DSP only when not explicitly Off (Pure)
   const preset = FILTERS[filterId];
   if (preset?.lavalink && filterId !== 'off') {
     for (const [k, v] of Object.entries(preset.lavalink)) {
@@ -26,15 +19,29 @@ function buildLavalinkFilters({
     }
   }
 
-  // Custom extra bass gain (-15 to +20 dB mapped cleanly to Lavalink band gains -0.25..0.65)
+  // Merge custom bass gain (-15 to +20 dB) cleanly onto any existing preset EQ
   if (bassGain !== 0) {
     const clampedDb = Math.max(-15, Math.min(20, Number(bassGain) || 0));
     const gain = Math.max(-0.25, Math.min(0.65, clampedDb * 0.032));
-    filters.equalizer = [
-      { band: 0, gain },
-      { band: 1, gain: Number((gain * 0.8).toFixed(3)) },
-      { band: 2, gain: Number((gain * 0.45).toFixed(3)) },
-    ];
+    const additions = new Map([
+      [0, gain],
+      [1, gain * 0.8],
+      [2, gain * 0.45],
+    ]);
+
+    const eqMap = new Map();
+    if (Array.isArray(filters.equalizer)) {
+      for (const item of filters.equalizer) {
+        eqMap.set(item.band, item.gain);
+      }
+    }
+    for (const [band, delta] of additions.entries()) {
+      const merged = Math.max(-0.25, Math.min(0.85, (eqMap.get(band) || 0) + delta));
+      eqMap.set(band, Number(merged.toFixed(3)));
+    }
+    filters.equalizer = [...eqMap.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([band, g]) => ({ band, gain: g }));
   }
 
   // Custom speed / pitch stacked cleanly onto any preset timescale

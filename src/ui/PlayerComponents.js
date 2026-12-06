@@ -270,7 +270,7 @@ function buildHelpPayload(prefix = '!', category = 'playback') {
     filters: {
       title: '🎛️ Lossless Audio & Studio Filters',
       text: [
-        `\`/filter <preset>\` (${prefix}f) — 14 presets: Hi-Fi Crystal, Bass Boost, Super Bass, 8D Audio, Nightcore, Slowed + Reverb, Vaporwave, Karaoke, Treble, Tremolo, Vibrato, Lofi, Club`,
+        `\`/filter <preset>\` (${prefix}f) — 22 presets: Hi-Fi Crystal, Spatial 3D, Bass Boost, Super Bass, 808 Trap Sub, Studio Vocals, 8D Audio, Nightcore, Sped Up, Slowed + Reverb, Daycore, Vaporwave, Phonk, Acoustic, Lofi, Club & more`,
         `\`/bassboost <level>\` (${prefix}bb) — Custom bass gain (-15 to +20 dB)`,
         `\`/speed <0.5–2.0>\` — Adjust playback tempo smoothly`,
         `\`/pitch <0.5–2.0>\` — Adjust vocal/instrument pitch`,

@@ -33,6 +33,10 @@ function buildInitialNodes() {
   return nodes;
 }
 
+const HEARTBEAT_INTERVAL_MS = 45000;
+const MAX_MISSED_HEARTBEATS = 2;
+const RESUME_TIMEOUT_SEC = 90;
+
 class LavalinkNode extends EventEmitter {
   constructor(config, userId) {
     super();
@@ -45,11 +49,13 @@ class LavalinkNode extends EventEmitter {
     this.userId = userId;
 
     this.sessionId = null;
+    this.resumeSessionId = null;
     this.connected = false;
     this.ws = null;
     this.reconnectTimer = null;
     this.heartbeatTimer = null;
     this.isAlive = false;
+    this.missedHeartbeats = 0;
     this.destroyed = false;
     this.failures = 0;
     this.cooldownUntil = 0;
@@ -69,23 +75,29 @@ class LavalinkNode extends EventEmitter {
   _startHeartbeat(ws) {
     this._clearHeartbeat();
     this.isAlive = true;
+    this.missedHeartbeats = 0;
     this.heartbeatTimer = setInterval(() => {
       if (this.ws !== ws || this.destroyed) {
         this._clearHeartbeat();
         return;
       }
       if (!this.isAlive) {
-        console.warn(`⚠️ Lavalink heartbeat timed out: ${this.name} — reconnecting session`);
-        this.invalidateSessionAndReconnect({ cooldownMs: 15000, immediate: true });
-        return;
+        this.missedHeartbeats += 1;
+        if (this.missedHeartbeats >= MAX_MISSED_HEARTBEATS) {
+          console.warn(`⚠️ Lavalink heartbeat timed out: ${this.name} — reconnecting session`);
+          this.invalidateSessionAndReconnect({ cooldownMs: 30000, immediate: true, clearResume: false });
+          return;
+        }
+      } else {
+        this.missedHeartbeats = 0;
       }
       this.isAlive = false;
       try {
         ws.ping();
       } catch {
-        this.invalidateSessionAndReconnect({ cooldownMs: 15000, immediate: true });
+        this.invalidateSessionAndReconnect({ cooldownMs: 30000, immediate: true, clearResume: false });
       }
-    }, 25000);
+    }, HEARTBEAT_INTERVAL_MS);
     this.heartbeatTimer.unref?.();
   }
 
@@ -134,12 +146,17 @@ class LavalinkNode extends EventEmitter {
   connect() {
     if (this.destroyed || this.ws) return;
 
+    const headers = {
+      Authorization: this.password,
+      'User-Id': String(this.userId),
+      'Client-Name': 'ViolaMusic/2.0',
+    };
+    if (this.resumeSessionId) {
+      headers['Session-Id'] = this.resumeSessionId;
+    }
+
     const ws = new WebSocket(this.wsUrl, {
-      headers: {
-        Authorization: this.password,
-        'User-Id': String(this.userId),
-        'Client-Name': 'ViolaMusic/2.0',
-      },
+      headers,
       handshakeTimeout: 8000,
     });
 
@@ -147,24 +164,31 @@ class LavalinkNode extends EventEmitter {
 
     ws.on('open', () => {
       if (this.ws !== ws) return;
-      this.failures = 0;
       this._startHeartbeat(ws);
     });
 
     ws.on('pong', () => {
       if (this.ws !== ws) return;
       this.isAlive = true;
+      this.missedHeartbeats = 0;
     });
 
     ws.on('message', (raw) => {
       if (this.ws !== ws) return;
+      this.isAlive = true;
+      this.missedHeartbeats = 0;
       try {
         const payload = JSON.parse(raw.toString());
         if (payload.op === 'ready') {
+          const resumed = Boolean(payload.resumed);
           this.sessionId = payload.sessionId;
+          this.resumeSessionId = payload.sessionId;
           this.connected = true;
           this.failures = 0;
-          console.log(`🎧 Lavalink connected: ${this.name} (${this.host}:${this.port})`);
+          console.log(
+            `🎧 Lavalink connected: ${this.name} (${this.host}:${this.port})${resumed ? ' [session resumed]' : ''}`
+          );
+          this.enableResuming().catch(() => {});
           this._resolveReadyWaiters(this);
           this.emit('ready', payload);
         } else {
@@ -184,6 +208,8 @@ class LavalinkNode extends EventEmitter {
       this.sessionId = null;
       if (wasConnected) {
         console.warn(`⚠️ Lavalink disconnected: ${this.name} (code ${code})`);
+        this.cooldownUntil = Math.max(this.cooldownUntil || 0, Date.now() + 20000);
+        this.emit('disconnected', { code, resumable: Boolean(this.resumeSessionId) });
       }
       if (!this.destroyed) {
         if (this.isBackup && this.failures >= 4) {
@@ -191,7 +217,10 @@ class LavalinkNode extends EventEmitter {
           this._resolveReadyWaiters(null);
           return;
         }
-        this._scheduleReconnect();
+        if (!wasConnected && this.failures === 0) {
+          this.failures = 1;
+        }
+        this._scheduleReconnect(wasConnected ? 500 : undefined);
       } else {
         this._resolveReadyWaiters(null);
       }
@@ -204,10 +233,24 @@ class LavalinkNode extends EventEmitter {
     });
   }
 
-  invalidateSessionAndReconnect({ cooldownMs = 60000, immediate = true } = {}) {
+  enableResuming() {
+    if (!this.sessionId) return Promise.resolve(null);
+    return this.rest(
+      'PATCH',
+      `/v4/sessions/${this.sessionId}`,
+      { resuming: true, timeout: RESUME_TIMEOUT_SEC },
+      5000
+    );
+  }
+
+  invalidateSessionAndReconnect({ cooldownMs = 60000, immediate = true, clearResume = false } = {}) {
     this.cooldownUntil = Math.max(this.cooldownUntil || 0, Date.now() + cooldownMs);
+    const wasConnected = this.connected;
     this.connected = false;
     this.sessionId = null;
+    if (clearResume) {
+      this.resumeSessionId = null;
+    }
     this._clearHeartbeat();
 
     const oldWs = this.ws;
@@ -218,6 +261,10 @@ class LavalinkNode extends EventEmitter {
       } catch {
         // ignore
       }
+    }
+
+    if (wasConnected) {
+      this.emit('disconnected', { code: 1006, resumable: Boolean(this.resumeSessionId) });
     }
 
     if (this.destroyed) {
@@ -250,6 +297,7 @@ class LavalinkNode extends EventEmitter {
     this.destroyed = true;
     this.connected = false;
     this.sessionId = null;
+    this.resumeSessionId = null;
     this._clearHeartbeat();
     this._resolveReadyWaiters(null);
     if (this.reconnectTimer) {
@@ -317,7 +365,7 @@ class LavalinkNode extends EventEmitter {
     } catch (err) {
       if (err?.isSessionNotFound) {
         console.warn(`⚠️ Lavalink session expired on ${this.name} (${err.message}) — refreshing session`);
-        this.invalidateSessionAndReconnect({ cooldownMs: 60000, immediate: true });
+        this.invalidateSessionAndReconnect({ cooldownMs: 60000, immediate: true, clearResume: true });
       }
       throw err;
     }
@@ -328,7 +376,7 @@ class LavalinkNode extends EventEmitter {
     return this.rest('DELETE', `/v4/sessions/${this.sessionId}/players/${guildId}`, undefined, 5000).catch(
       (err) => {
         if (err?.isSessionNotFound) {
-          this.invalidateSessionAndReconnect({ cooldownMs: 60000, immediate: true });
+          this.invalidateSessionAndReconnect({ cooldownMs: 60000, immediate: true, clearResume: true });
         }
         return null;
       }
@@ -346,9 +394,11 @@ class LavalinkManager extends EventEmitter {
     this.anyReadyWaiters = [];
     this._discoveryPromise = null;
     this._lastDiscoveryAt = 0;
+    this.destroyed = false;
   }
 
   async init(userId) {
+    this.destroyed = false;
     this.userId = userId;
     const configs = buildInitialNodes();
     for (const cfg of configs) {
@@ -357,7 +407,7 @@ class LavalinkManager extends EventEmitter {
 
     // Proactively discover backup v4 nodes if fewer than 2 healthy nodes connect within 6s
     const timer = setTimeout(() => {
-      if (this._getHealthyNodes().length < 2) {
+      if (!this.destroyed && this._getHealthyNodes().length < 2) {
         this.discoverBackupNodes().catch(() => {});
       }
     }, 6000);
@@ -372,8 +422,15 @@ class LavalinkManager extends EventEmitter {
     node.on('dispatch', (payload) => {
       this.emit('dispatch', node, payload);
     });
-    node.on('ready', () => {
+    node.on('ready', (payload) => {
       this._notifyAnyReadyWaiters(node);
+      this.emit('nodeReady', node, payload);
+    });
+    node.on('disconnected', (info) => {
+      this.emit('nodeDisconnected', node, info);
+      if (!this.destroyed && this._getHealthyNodes().length < 2) {
+        this.discoverBackupNodes().catch(() => {});
+      }
     });
     this.nodes.push(node);
     node.connect();
@@ -418,8 +475,12 @@ class LavalinkManager extends EventEmitter {
   }
 
   async discoverBackupNodes(force = false) {
+    if (this.destroyed) return;
     if (this._discoveryPromise) return this._discoveryPromise;
     if (!force && Date.now() - this._lastDiscoveryAt < 30000) return;
+
+    // Prune dead backup nodes so fresh backups can replace stale ones
+    this.nodes = this.nodes.filter((n) => !(n.isBackup && n.destroyed));
     if (this.nodes.length >= 10) return;
 
     this._discoveryPromise = (async () => {
@@ -434,7 +495,17 @@ class LavalinkManager extends EventEmitter {
 
         const slotsLeft = Math.max(0, 10 - this.nodes.length);
         const v4Candidates = list
-          .filter((n) => n && n.version === 'v4' && n.host && n.port && n.password)
+          .filter(
+            (n) =>
+              n &&
+              n.version === 'v4' &&
+              n.host &&
+              n.port &&
+              n.password &&
+              !this.nodes.some((existing) => existing.host === n.host && existing.port === Number(n.port))
+          )
+          // Prefer TLS/WSS nodes over plain HTTP port-80 proxies when selecting backups
+          .sort((a, b) => Number(Boolean(b.secure)) - Number(Boolean(a.secure)))
           .slice(0, Math.min(6, slotsLeft));
 
         for (const item of v4Candidates) {
@@ -482,8 +553,16 @@ class LavalinkManager extends EventEmitter {
       if (preferred) return preferred;
     }
 
-    const healthy = candidates.find(isHealthy);
-    if (healthy) return healthy;
+    const healthy = candidates.filter(isHealthy);
+    if (healthy.length > 0) {
+      healthy.sort((a, b) => {
+        const aCustom = a.name === 'custom-node' ? 1 : 0;
+        const bCustom = b.name === 'custom-node' ? 1 : 0;
+        if (aCustom !== bCustom) return bCustom - aCustom;
+        return Number(Boolean(b.secure)) - Number(Boolean(a.secure));
+      });
+      return healthy[0];
+    }
 
     // Last resort: pick the connected node whose cooldown expires soonest
     candidates.sort((a, b) => (a.cooldownUntil || 0) - (b.cooldownUntil || 0));
@@ -696,6 +775,7 @@ class LavalinkManager extends EventEmitter {
   }
 
   destroyAll() {
+    this.destroyed = true;
     for (const node of this.nodes) {
       node.destroy();
     }

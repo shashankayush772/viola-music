@@ -63,7 +63,7 @@ function startRotatingPresence(readyClient) {
             : '/help | @Viola Music play',
         type: activeStreams > 0 ? ActivityType.Listening : ActivityType.Playing,
       },
-      { name: '14 Studio Filters • /filter', type: ActivityType.Listening },
+      { name: '22 Studio Filters • /filter', type: ActivityType.Listening },
       { name: '🤖 Verified by Discord!', type: ActivityType.Playing },
       { name: 'Developed by Ayushh <3', type: ActivityType.Watching },
       {
@@ -144,6 +144,49 @@ lavalinkManager.on('voiceServerUpdate', (guildId, voiceEntry) => {
   const player = getPlayer(guildId);
   if (player) {
     player.sendVoiceUpdateToLavalink(voiceEntry).catch(() => { });
+  }
+});
+
+lavalinkManager.on('nodeReady', (node, payload) => {
+  const resumed = Boolean(payload?.resumed);
+  for (const player of players.values()) {
+    if (lavalinkManager.guildNodes.get(player.guildId) !== node.name) continue;
+    player.clearDisconnectFailoverTimer();
+    if (resumed) {
+      if (player._voiceBoundSessionKey?.startsWith(`${node.name}:`)) {
+        player._voiceBoundSessionKey = `${node.name}:${node.sessionId}`;
+      }
+      continue;
+    }
+    if (player.current && player.voiceChannelId) {
+      player.recoverPlayback({ reason: `node ${node.name} new session` }).catch((err) => {
+        console.warn(`[Recovery:${player.guildId}] ${err.message}`);
+      });
+    }
+  }
+});
+
+lavalinkManager.on('nodeDisconnected', (node) => {
+  for (const player of players.values()) {
+    if (lavalinkManager.guildNodes.get(player.guildId) !== node.name) continue;
+    if (!player.current || !player.voiceChannelId || player.paused) continue;
+    player.clearDisconnectFailoverTimer();
+    player._disconnectFailoverTimer = setTimeout(() => {
+      player._disconnectFailoverTimer = null;
+      if (node.connected && node.sessionId) return;
+      if (!player.current || !player.voiceChannelId || player.paused) return;
+      const alt = lavalinkManager.getAlternativeNode(node.name);
+      if (!alt) return;
+      player
+        .recoverPlayback({
+          reason: `failover from ${node.name}`,
+          preferAlternateNode: true,
+        })
+        .catch((err) => {
+          console.warn(`[Recovery:${player.guildId}] ${err.message}`);
+        });
+    }, 3000);
+    player._disconnectFailoverTimer.unref?.();
   }
 });
 
@@ -235,6 +278,7 @@ client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
   if (newState.id === botId) {
     // Bot moved channels or disconnected
     if (!newState.channelId) {
+      if (player._recoveringVoice) return;
       player.destroy(true);
       players.delete(guildId);
     } else if (oldState.channelId !== newState.channelId) {
