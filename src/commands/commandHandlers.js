@@ -80,8 +80,10 @@ function buildInviteUrl(client) {
     permissions: [
       PermissionFlagsBits.ViewChannel,
       PermissionFlagsBits.SendMessages,
+      PermissionFlagsBits.ReadMessageHistory,
       PermissionFlagsBits.EmbedLinks,
       PermissionFlagsBits.AttachFiles,
+      PermissionFlagsBits.UseExternalEmojis,
       PermissionFlagsBits.ManageChannels,
       PermissionFlagsBits.ManageMessages,
       PermissionFlagsBits.Connect,
