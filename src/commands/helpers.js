@@ -270,46 +270,67 @@ function stopLyricsTicker(session) {
   if (session) session.liveActive = false;
 }
 
-function startLyricsTicker(session, player, message) {
+function startLyricsTicker(session, player, message = null, { immediate = true } = {}) {
   stopLyricsTicker(session);
   session.liveActive = true;
   session.mode = 'synced';
   let ticks = 0;
 
-  const stopFn = () => {
+  const applyEdit = async (payload) => {
+    if (typeof session.updateFn === 'function') {
+      return session.updateFn(payload);
+    }
+    if (message && typeof message.edit === 'function') {
+      return message.edit(payload);
+    }
+    throw new Error('No editable target for lyrics panel');
+  };
+
+  const pauseTicker = () => {
     stopLyricsTicker(session);
-    player.onLyricSyncNeeded = null;
+    if (player.onLyricSyncNeeded === session._syncHandler) {
+      player.onLyricSyncNeeded = null;
+    }
+  };
+
+  const stopFn = () => {
+    pauseTicker();
     lyricsSessions.delete(session.id);
   };
   player.liveLyricsStop = stopFn;
 
   const renderAndSchedule = async () => {
     if (!session.liveActive) return;
-    ticks += 1;
-    if (ticks > 90 || !player.current || player.current.id !== session.trackId) {
+    if (!player.paused) ticks += 1;
+    if (ticks > 250 || !player.current || player.current.id !== session.trackId) {
       stopFn();
       return;
     }
     try {
       const built = buildLyricsEmbedAndComponents(session, player);
-      await message.edit(toSafeDiscordPayload(built));
+      await applyEdit(toSafeDiscordPayload(built));
       if (!session.liveActive) return;
-      const delay = Math.max(1150, Math.min(3600, (built._nextChangeMs || 2500) - 120));
+      const delay = player.paused
+        ? 3500
+        : Math.max(1150, Math.min(3600, (built._nextChangeMs || 2500) - 120));
       session.timer = setTimeout(renderAndSchedule, delay);
       session.timer.unref?.();
     } catch {
-      stopFn();
+      // Stop background ticker without deleting session so button interactions keep working
+      pauseTicker();
     }
   };
 
-  player.onLyricSyncNeeded = () => {
+  session._syncHandler = () => {
     if (!session.liveActive) return;
     if (session.timer) clearTimeout(session.timer);
     session.timer = setTimeout(renderAndSchedule, 150);
     session.timer.unref?.();
   };
+  player.onLyricSyncNeeded = session._syncHandler;
 
-  session.timer = setTimeout(renderAndSchedule, 1200);
+  const initialDelay = immediate ? 1200 : 1800;
+  session.timer = setTimeout(renderAndSchedule, initialDelay);
   session.timer.unref?.();
 }
 
@@ -342,7 +363,10 @@ async function sendLyricsPanel(ctx, player, customQuery = null) {
     data,
     mode: useSynced ? 'synced' : 'plain',
     page: 0,
-    liveActive: false,
+    liveActive: useSynced,
+    isEphemeral: Boolean(ctx.isEphemeral),
+    updateFn: typeof ctx.updatePanel === 'function' ? ctx.updatePanel : null,
+    deleteFn: typeof ctx.deletePanel === 'function' ? ctx.deletePanel : null,
     timer: null,
     message: null,
   };
@@ -356,11 +380,12 @@ async function sendLyricsPanel(ctx, player, customQuery = null) {
   const built = buildLyricsEmbedAndComponents(session, player);
   const sent = await ctx.editReply(toSafeDiscordPayload(built));
   session.message = sent;
+  if (!session.updateFn && sent && typeof sent.edit === 'function' && !session.isEphemeral) {
+    session.updateFn = (payload) => sent.edit(payload);
+  }
 
-  if (useSynced && player && sent) {
-    startLyricsTicker(session, player, sent);
-    const liveBuilt = buildLyricsEmbedAndComponents(session, player);
-    await sent.edit(toSafeDiscordPayload(liveBuilt)).catch(() => {});
+  if (useSynced && player && (session.updateFn || sent)) {
+    startLyricsTicker(session, player, sent, { immediate: false });
   }
   return sent;
 }

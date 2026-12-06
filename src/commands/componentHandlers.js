@@ -180,9 +180,12 @@ async function handleControlCenterButton(interaction) {
     }
     const ctx = {
       guildId,
+      isEphemeral: true,
       defer: () => interaction.deferReply({ flags: MessageFlags.Ephemeral }),
       reply: (p) => interaction.reply(toReplyPayload({ ...p, ephemeral: true })),
       editReply: (p) => interaction.editReply(stripEphemeralForUpdate(p)),
+      updatePanel: (p) => interaction.editReply(stripEphemeralForUpdate(p)),
+      deletePanel: () => interaction.deleteReply().catch(() => {}),
     };
     return sendLyricsPanel(ctx, player, null);
   }
@@ -410,28 +413,57 @@ async function handleButtonInteraction(interaction) {
       stopLyricsTicker(session);
       if (player) player.onLyricSyncNeeded = null;
       lyricsSessions.delete(sessionId);
+      if (session.isEphemeral) {
+        await interaction.deferUpdate().catch(() => {});
+        const deleted = await interaction.deleteReply().then(() => true).catch(() => false);
+        if (!deleted && session.deleteFn) {
+          const origDeleted = await session.deleteFn().then(() => true).catch(() => false);
+          if (!origDeleted) {
+            await interaction
+              .editReply(
+                stripEphemeralForUpdate(
+                  buildStatusCard('-# 📜 lyrics closed — click **Dismiss message** below', COLORS.DARK)
+                )
+              )
+              .catch(() => {});
+          }
+        }
+        return;
+      }
       await interaction.deferUpdate().catch(() => {});
       return interaction.message.delete().catch(() => {});
     }
     if (action === 'sync') {
+      if (session.isEphemeral) {
+        session.updateFn = (p) => interaction.editReply(stripEphemeralForUpdate(p));
+      }
       if (session.liveActive) {
         stopLyricsTicker(session);
         return interaction.update(toSafeDiscordPayload(buildLyricsEmbedAndComponents(session, player)));
-      } else if (player?.current) {
-        await interaction.update(toSafeDiscordPayload(buildLyricsEmbedAndComponents(session, player)));
-        startLyricsTicker(session, player, interaction.message);
-        return interaction.message
-          .edit(toSafeDiscordPayload(buildLyricsEmbedAndComponents(session, player)))
-          .catch(() => {});
+      }
+      if (player?.current) {
+        session.liveActive = true;
+        session.mode = 'synced';
+        const res = await interaction.update(
+          toSafeDiscordPayload(buildLyricsEmbedAndComponents(session, player))
+        );
+        startLyricsTicker(session, player, session.message || interaction.message, { immediate: false });
+        return res;
       }
     }
     if (action === 'mode') {
       stopLyricsTicker(session);
       session.mode = session.mode === 'synced' ? 'plain' : 'synced';
+      if (session.isEphemeral) {
+        session.updateFn = (p) => interaction.editReply(stripEphemeralForUpdate(p));
+      }
       return interaction.update(toSafeDiscordPayload(buildLyricsEmbedAndComponents(session, player)));
     }
     if (action === 'rom') {
       session.romanize = !session.romanize;
+      if (session.isEphemeral) {
+        session.updateFn = (p) => interaction.editReply(stripEphemeralForUpdate(p));
+      }
       return interaction.update(toSafeDiscordPayload(buildLyricsEmbedAndComponents(session, player)));
     }
     if (action === 'card') {
@@ -464,10 +496,16 @@ async function handleButtonInteraction(interaction) {
     }
     if (action === 'prev') {
       session.page = Math.max(0, session.page - 1);
+      if (session.isEphemeral) {
+        session.updateFn = (p) => interaction.editReply(stripEphemeralForUpdate(p));
+      }
       return interaction.update(toSafeDiscordPayload(buildLyricsEmbedAndComponents(session, player)));
     }
     if (action === 'next') {
       session.page += 1;
+      if (session.isEphemeral) {
+        session.updateFn = (p) => interaction.editReply(stripEphemeralForUpdate(p));
+      }
       return interaction.update(toSafeDiscordPayload(buildLyricsEmbedAndComponents(session, player)));
     }
   }
