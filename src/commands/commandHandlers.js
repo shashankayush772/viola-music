@@ -28,8 +28,14 @@ const {
   buildSettingsPayload,
 } = require('../ui/PlayerComponents');
 const {
+  buildSetupPromptPayload,
+  syncControlCenter,
+} = require('../ui/ControlCenter');
+const {
   buildStatusCard,
   checkDjPermission,
+  configureControlCenterChannel,
+  disableControlCenter,
   ensureVoice,
   getOrCreatePlayer,
   getPlayer,
@@ -57,6 +63,9 @@ const PREFIX_ALIASES = {
   ly: 'lyrics',
   ap: 'autoplay',
   cfg: 'settings',
+  cc: 'setup',
+  controlcenter: 'setup',
+  controlcentre: 'setup',
   botinfo: 'about',
   info: 'about',
   inv: 'invite',
@@ -73,6 +82,8 @@ function buildInviteUrl(client) {
       PermissionFlagsBits.SendMessages,
       PermissionFlagsBits.EmbedLinks,
       PermissionFlagsBits.AttachFiles,
+      PermissionFlagsBits.ManageChannels,
+      PermissionFlagsBits.ManageMessages,
       PermissionFlagsBits.Connect,
       PermissionFlagsBits.Speak,
       PermissionFlagsBits.UseVAD,
@@ -122,6 +133,9 @@ async function handleEnqueueFlow(ctx, query, attachment, { insertNext = false, p
 
   player.enqueue(resolved.tracks, { insertNext });
   const started = await player.playNextIfIdle();
+  if (!started) {
+    syncControlCenter(ctx.client, ctx.guildId, getPlayer).catch(() => {});
+  }
 
   if (resolved.type === 'playlist') {
     return ctx.editReply({
@@ -356,6 +370,7 @@ const commandHandlers = {
     }
     const count = player.queue.length;
     player.queue = [];
+    syncControlCenter(ctx.client, ctx.guildId, getPlayer).catch(() => {});
     return ctx.reply({ content: `🗑️ Cleared **${count}** upcoming tracks.` });
   },
 
@@ -406,6 +421,7 @@ const commandHandlers = {
     }
     player.loop = mode;
     await player.refreshNowPlayingMessage(false);
+    syncControlCenter(ctx.client, ctx.guildId, getPlayer).catch(() => {});
     return ctx.reply({ content: `🔁 Loop mode set to **${mode.toUpperCase()}**` });
   },
 
@@ -418,6 +434,7 @@ const commandHandlers = {
       return ctx.reply({ content: '❌ Invalid queue position.', ephemeral: true });
     }
     const [removed] = player.queue.splice(pos - 1, 1);
+    syncControlCenter(ctx.client, ctx.guildId, getPlayer).catch(() => {});
     return ctx.reply({ content: `🗑️ Removed **${removed.title}** from queue.` });
   },
 
@@ -432,6 +449,7 @@ const commandHandlers = {
     }
     const [item] = player.queue.splice(from - 1, 1);
     player.queue.splice(to - 1, 0, item);
+    syncControlCenter(ctx.client, ctx.guildId, getPlayer).catch(() => {});
     return ctx.reply({ content: `↕️ Moved **${item.title}** from #${from} to #${to}.` });
   },
 
@@ -542,6 +560,7 @@ const commandHandlers = {
     const next = !settings.vcStatusEnabled;
     updateGuildSettings(ctx.guildId, { vcStatusEnabled: next });
     if (player) await player.syncVoiceStatus();
+    syncControlCenter(ctx.client, ctx.guildId, getPlayer).catch(() => {});
     return ctx.reply({ content: `💠 Voice Channel Status updates are now **${next ? 'ON' : 'OFF'}**.` });
   },
 
@@ -560,6 +579,7 @@ const commandHandlers = {
       voiceChannelId: next ? vcCheck.voiceChannel.id : null,
       textChannelId: next ? ctx.channel.id : null,
     });
+    syncControlCenter(ctx.client, ctx.guildId, getPlayer).catch(() => {});
     return ctx.reply({
       content: next
         ? `🌙 **24/7 Mode ENABLED** in <#${vcCheck.voiceChannel.id}> (persists across bot restarts).`
@@ -574,6 +594,7 @@ const commandHandlers = {
     player.autoplay = !player.autoplay;
     updateGuildSettings(ctx.guildId, { autoplay: player.autoplay });
     await player.refreshNowPlayingMessage(false);
+    syncControlCenter(ctx.client, ctx.guildId, getPlayer).catch(() => {});
     return ctx.reply({
       content: `📻 Autoplay is now **${player.autoplay ? 'ENABLED' : 'DISABLED'}**.`,
     });
@@ -599,6 +620,7 @@ const commandHandlers = {
     }
     const role = opts.getRole('role');
     updateGuildSettings(ctx.guildId, { djRoleId: role ? role.id : null });
+    syncControlCenter(ctx.client, ctx.guildId, getPlayer).catch(() => {});
     return ctx.reply({
       content: role ? `🎛️ DJ Role set to <@&${role.id}>.` : '🎛️ DJ Role cleared — everyone can control music.',
     });
@@ -613,6 +635,7 @@ const commandHandlers = {
       return ctx.reply({ content: '❌ Provide a valid prefix (1–5 characters).', ephemeral: true });
     }
     updateGuildSettings(ctx.guildId, { prefix: symbol });
+    syncControlCenter(ctx.client, ctx.guildId, getPlayer).catch(() => {});
     return ctx.reply({ content: `✅ Server prefix changed to \`${symbol}\`` });
   },
 
@@ -733,6 +756,86 @@ const commandHandlers = {
     return ctx.reply(buildSettingsPayload(ctx.guildId, player));
   },
 
+  async setup(ctx, opts) {
+    if (
+      !ctx.member.permissions.has(PermissionFlagsBits.ManageGuild) &&
+      !ctx.member.permissions.has(PermissionFlagsBits.ManageChannels)
+    ) {
+      return ctx.reply(
+        buildStatusCard('🔒 Requires **Manage Server** or **Manage Channels** permission.', COLORS.ERROR, {
+          ephemeral: true,
+        })
+      );
+    }
+
+    const sub = (opts.getSubcommand() || opts.args?.[0] || '').toLowerCase();
+
+    if (sub === 'off' || sub === 'disable' || sub === 'reset') {
+      await ctx.defer(true);
+      await disableControlCenter(ctx.guild);
+      return ctx.editReply(
+        buildStatusCard('🗑️ Viola Control Centre has been disabled.', COLORS.WARNING, {
+          ephemeral: true,
+        })
+      );
+    }
+
+    if (sub === 'auto' || sub === 'create') {
+      await ctx.defer(true);
+      const customName =
+        opts.getSubcommand() === 'auto'
+          ? opts.getString('name')
+          : opts.args?.slice(1).join('-') || null;
+      const result = await configureControlCenterChannel(ctx.guild, null, {
+        createName: customName || 'viola-control-centre',
+      });
+      if (!result.ok) {
+        return ctx.editReply(buildStatusCard(result.reason, COLORS.ERROR, { ephemeral: true }));
+      }
+      return ctx.editReply(
+        buildStatusCard(
+          `✅ Created <#${result.channel.id}> and anchored **Viola Control Centre**!\n-# auto-written description + live player panel ready — drop any song name there to play.`,
+          COLORS.SUCCESS,
+          { ephemeral: true }
+        )
+      );
+    }
+
+    const chosenSlashChannel = opts.getChannel?.('target');
+    const rawMention = opts.args?.[0] || opts.args?.[1] || '';
+    const mentionId = rawMention.match(/^<#(\d{17,20})>$/)?.[1] || (/^\d{17,20}$/.test(rawMention) ? rawMention : null);
+    const targetChannel =
+      chosenSlashChannel ||
+      (mentionId ? ctx.guild.channels.cache.get(mentionId) || (await ctx.guild.channels.fetch(mentionId).catch(() => null)) : null);
+
+    if (sub === 'channel' || targetChannel) {
+      if (!targetChannel) {
+        return ctx.reply(
+          buildStatusCard('❓ Mention a valid text channel: `setup #channel`', COLORS.WARNING, {
+            ephemeral: true,
+          })
+        );
+      }
+      await ctx.defer(true);
+      const result = await configureControlCenterChannel(ctx.guild, targetChannel);
+      if (!result.ok) {
+        return ctx.editReply(buildStatusCard(result.reason, COLORS.ERROR, { ephemeral: true }));
+      }
+      const topicNote = result.topicUpdated
+        ? '-# channel description auto-written • type any song in that channel to play'
+        : '-# panel live (grant Manage Channels permission if you want auto-written channel description too)';
+      return ctx.editReply(
+        buildStatusCard(
+          `✅ **Viola Control Centre** is now active in <#${result.channel.id}>!\n${topicNote}`,
+          COLORS.SUCCESS,
+          { ephemeral: true }
+        )
+      );
+    }
+
+    return ctx.reply(buildSetupPromptPayload(ctx.guildId));
+  },
+
   async stats(ctx) {
     const player = getPlayer(ctx.guildId);
     const vc = ctx.guild.members.me?.voice?.channel;
@@ -843,6 +946,7 @@ function makeSlashOptionReader(interaction) {
     getInteger: (name) => interaction.options.getInteger(name),
     getNumber: (name) => interaction.options.getNumber(name),
     getAttachment: (name) => interaction.options.getAttachment(name),
+    getChannel: (name) => interaction.options.getChannel(name),
     getRole: (name) => interaction.options.getRole(name),
     getUser: (name) => interaction.options.getUser(name),
     getSubcommand: () => {
@@ -867,6 +971,7 @@ function makePrefixOptionReader(args) {
     },
     getNumber: () => (args[0] !== undefined ? Number.parseFloat(args[0]) : null),
     getAttachment: () => null,
+    getChannel: () => null,
     getRole: () => null,
     getUser: () => null,
     getSubcommand: () => null,
@@ -888,6 +993,7 @@ async function dispatchCommand(name, ctx, optReader) {
 
 module.exports = {
   commandHandlers,
+  handleEnqueueFlow,
   PREFIX_ALIASES,
   makeSlashOptionReader,
   makePrefixOptionReader,

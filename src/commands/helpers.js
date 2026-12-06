@@ -13,7 +13,13 @@ const {
 } = require('discord.js');
 const GuildPlayer = require('../audio/GuildPlayer');
 const { buildNowPlayingPayload } = require('../ui/PlayerComponents');
-const { getGuildSettings } = require('../db/database');
+const {
+  CONTROL_CHANNEL_TOPIC,
+  buildControlCenterPayload,
+  setPlayerResolver,
+  syncControlCenter,
+} = require('../ui/ControlCenter');
+const { getGuildSettings, updateGuildSettings } = require('../db/database');
 const { COLORS } = require('../config/constants');
 const {
   buildProgressBar,
@@ -23,6 +29,7 @@ const {
   paginatePlainLyrics,
   romanizeDevanagari,
 } = require('../services/LyricsService');
+const { ChannelType } = require('discord.js');
 
 const players = new Map();
 // Short-lived search result cache (auto-evicted after 2 minutes)
@@ -34,11 +41,14 @@ function getPlayer(guildId) {
   return players.get(guildId) || null;
 }
 
+setPlayerResolver(getPlayer);
+
 function getOrCreatePlayer(client, guildId) {
   let player = players.get(guildId);
   if (!player) {
     player = new GuildPlayer(client, guildId);
     player.onNowPlayingRender = buildNowPlayingPayload;
+    player.onControlCenterSync = () => syncControlCenter(client, guildId, getPlayer);
     players.set(guildId, player);
   }
   return player;
@@ -436,6 +446,141 @@ function createMessageContext(message, args) {
   };
 }
 
+function createControlCenterMessageContext(message) {
+  let deferred = false;
+  const scheduleDelete = (msg, delayMs) => {
+    if (!msg) return;
+    setTimeout(() => msg.delete().catch(() => {}), delayMs).unref?.();
+  };
+
+  scheduleDelete(message, 1500);
+
+  const sendToast = async (payload, ttlMs = 4500) => {
+    const clean = { ...payload };
+    delete clean.ephemeral;
+    const sent = await message.channel.send(clean).catch(() => null);
+    scheduleDelete(sent, ttlMs);
+    return sent;
+  };
+
+  return {
+    isSlash: false,
+    isControlCenter: true,
+    args: [],
+    client: message.client,
+    guild: message.guild,
+    guildId: message.guildId,
+    channel: message.channel,
+    member: message.member,
+    user: message.author,
+    attachments: [...message.attachments.values()],
+    async defer() {
+      if (!deferred) {
+        deferred = true;
+        await message.channel.sendTyping().catch(() => {});
+      }
+    },
+    async reply(payload) {
+      return sendToast(payload, 4500);
+    },
+    async editReply(payload) {
+      return sendToast(payload, 4500);
+    },
+  };
+}
+
+async function configureControlCenterChannel(guild, targetChannel = null, { createName = null } = {}) {
+  const me = guild.members.me || (await guild.members.fetchMe().catch(() => null));
+  if (!me) {
+    return { ok: false, reason: '❌ Could not verify my server permissions.' };
+  }
+
+  let channel = targetChannel;
+  let created = false;
+  let topicUpdated = false;
+
+  if (createName) {
+    if (!me.permissions.has(PermissionFlagsBits.ManageChannels)) {
+      return {
+        ok: false,
+        reason: '❌ I need **Manage Channels** permission to create a new Control Centre channel.',
+      };
+    }
+    const cleanName = createName
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 80) || 'viola-control-centre';
+
+    channel = await guild.channels.create({
+      name: cleanName,
+      type: ChannelType.GuildText,
+      topic: CONTROL_CHANNEL_TOPIC,
+      reason: 'Viola Control Centre setup',
+    });
+    created = true;
+    topicUpdated = true;
+  } else {
+    if (!channel || channel.type !== ChannelType.GuildText) {
+      return { ok: false, reason: '❌ Please choose a standard text channel.' };
+    }
+    const perms = channel.permissionsFor(me);
+    if (
+      !perms?.has([
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.EmbedLinks,
+        PermissionFlagsBits.AttachFiles,
+      ])
+    ) {
+      return {
+        ok: false,
+        reason: `❌ I need **View Channel**, **Send Messages**, **Embed Links**, and **Attach Files** in <#${channel.id}>.`,
+      };
+    }
+    if (perms.has(PermissionFlagsBits.ManageChannels)) {
+      await channel.setTopic(CONTROL_CHANNEL_TOPIC).then(() => {
+        topicUpdated = true;
+      }).catch(() => {});
+    }
+  }
+
+  // Delete previous panel if present
+  const prev = getGuildSettings(guild.id);
+  if (prev.controlChannelId && prev.controlMessageId) {
+    const oldCh =
+      guild.channels.cache.get(prev.controlChannelId) ||
+      (await guild.channels.fetch(prev.controlChannelId).catch(() => null));
+    if (oldCh?.isTextBased()) {
+      const oldMsg = await oldCh.messages.fetch(prev.controlMessageId).catch(() => null);
+      if (oldMsg) await oldMsg.delete().catch(() => {});
+    }
+  }
+
+  const player = getPlayer(guild.id);
+  updateGuildSettings(guild.id, { controlChannelId: channel.id, controlMessageId: null });
+  const payload = buildControlCenterPayload(guild.id, player);
+  const sent = await channel.send(payload);
+  updateGuildSettings(guild.id, { controlChannelId: channel.id, controlMessageId: sent.id });
+
+  return { ok: true, channel, message: sent, created, topicUpdated };
+}
+
+async function disableControlCenter(guild) {
+  const prev = getGuildSettings(guild.id);
+  if (prev.controlChannelId && prev.controlMessageId) {
+    const ch =
+      guild.channels.cache.get(prev.controlChannelId) ||
+      (await guild.channels.fetch(prev.controlChannelId).catch(() => null));
+    if (ch?.isTextBased()) {
+      const msg = await ch.messages.fetch(prev.controlMessageId).catch(() => null);
+      if (msg) await msg.delete().catch(() => {});
+    }
+  }
+  updateGuildSettings(guild.id, { controlChannelId: null, controlMessageId: null });
+}
+
 module.exports = {
   players,
   lyricsSessions,
@@ -454,4 +599,7 @@ module.exports = {
   sendLyricsPanel,
   createInteractionContext,
   createMessageContext,
+  createControlCenterMessageContext,
+  configureControlCenterChannel,
+  disableControlCenter,
 };

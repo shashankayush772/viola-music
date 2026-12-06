@@ -1,4 +1,4 @@
-const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
+const { SlashCommandBuilder, PermissionFlagsBits, ChannelType } = require('discord.js');
 const { FILTERS, AUDIO_QUALITIES } = require('../config/constants');
 
 const filterChoices = Object.values(FILTERS).map((f) => ({
@@ -193,6 +193,36 @@ function buildSlashCommands() {
       ),
 
     new SlashCommandBuilder().setName('settings').setDescription('Open server settings panel'),
+    new SlashCommandBuilder()
+      .setName('setup')
+      .setDescription('Setup the dedicated Gen-Z Viola Control Centre music channel (Admin only)')
+      .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+      .addSubcommand((s) =>
+        s.setName('menu').setDescription('Open interactive Control Centre setup (choose or create channel)')
+      )
+      .addSubcommand((s) =>
+        s
+          .setName('channel')
+          .setDescription('Use an existing text channel for Viola Control Centre')
+          .addChannelOption((o) =>
+            o
+              .setName('target')
+              .setDescription('Text channel to turn into Control Centre')
+              .addChannelTypes(ChannelType.GuildText)
+              .setRequired(true)
+          )
+      )
+      .addSubcommand((s) =>
+        s
+          .setName('auto')
+          .setDescription('Auto-create a dedicated Control Centre channel with description & panel')
+          .addStringOption((o) =>
+            o.setName('name').setDescription('Channel name (default: viola-control-centre)').setMaxLength(80)
+          )
+      )
+      .addSubcommand((s) =>
+        s.setName('off').setDescription('Disable Viola Control Centre in this server')
+      ),
     new SlashCommandBuilder().setName('stats').setDescription('Show bot ping, audio bitrate, active filter & resource stats'),
     new SlashCommandBuilder().setName('about').setDescription('Show bot info, developer credits, and support server'),
     new SlashCommandBuilder().setName('invite').setDescription('Get the bot invite link to add Viola Music to your server'),

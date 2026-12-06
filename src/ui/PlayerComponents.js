@@ -292,6 +292,7 @@ function buildHelpPayload(prefix = '!', category = 'playback') {
       text: [
         `\`/queue\` (${prefix}q) / \`/shuffle\` / \`/loop <off|track|queue>\` / \`/skipto <pos>\``,
         `\`/move <from> <to>\` / \`/remove <pos>\` / \`/clear\` / \`/history\``,
+        `\`/setup\` (${prefix}cc) — Create/choose a dedicated Viola Control Centre music channel`,
         `\`/247\` — Keep the bot in VC 24/7 (persists across bot restarts)`,
         `\`/autoplay\` (${prefix}ap) — Auto-queue similar songs when queue finishes`,
         `\`/sleep <minutes>\` — Auto-stop & disconnect timer`,

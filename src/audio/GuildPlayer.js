@@ -46,6 +46,7 @@ class GuildPlayer {
     this.nowPlayingMessage = null;
     this.liveLyricsStop = null;
     this.onNowPlayingRender = null;
+    this.onControlCenterSync = null;
     this._voiceBoundSessionKey = null;
     this._recoveryPromise = null;
     this._recoveryTimestamps = [];
@@ -271,6 +272,7 @@ class GuildPlayer {
     await this.syncVoiceStatus();
     if (!this.current || this.current.id !== track.id) return;
     await this.refreshNowPlayingMessage(true);
+    await this.onControlCenterSync?.().catch(() => {});
   }
 
   async handleLavalinkDispatch(node, payload) {
@@ -549,6 +551,7 @@ class GuildPlayer {
     this.paused = false;
     await clearVoiceStatus(this.client, this.voiceChannelId);
     await this._deleteNowPlayingMessage();
+    await this.onControlCenterSync?.().catch(() => {});
 
     const settings = getGuildSettings(this.guildId);
     if (!settings.stay247) {
@@ -605,6 +608,7 @@ class GuildPlayer {
     this.onLyricSyncNeeded?.();
     await this.syncVoiceStatus();
     await this.refreshNowPlayingMessage(false);
+    this.onControlCenterSync?.().catch(() => {});
     return this.paused;
   }
 
@@ -619,6 +623,7 @@ class GuildPlayer {
     this.positionUpdatedAt = Date.now();
     await this._updatePlayer({ position: posMs });
     this.onLyricSyncNeeded?.();
+    this.onControlCenterSync?.().catch(() => {});
     return true;
   }
 
@@ -635,6 +640,7 @@ class GuildPlayer {
       });
       await this._updatePlayer({ filters });
       await this.refreshNowPlayingMessage(false);
+      this.onControlCenterSync?.().catch(() => {});
     }
     return true;
   }
@@ -663,6 +669,7 @@ class GuildPlayer {
       await this._updatePlayer({ filters });
       await this.refreshNowPlayingMessage(false);
     }
+    this.onControlCenterSync?.().catch(() => {});
   }
 
   setVolume(newVolume) {
@@ -672,12 +679,14 @@ class GuildPlayer {
     if (node && this.current) {
       node.updatePlayer(this.guildId, { volume: clamped }).catch(() => {});
     }
+    this.onControlCenterSync?.().catch(() => {});
     return clamped;
   }
 
   cycleLoop() {
     const order = ['off', 'track', 'queue'];
     this.loop = order[(order.indexOf(this.loop) + 1) % order.length];
+    this.onControlCenterSync?.().catch(() => {});
     return this.loop;
   }
 
@@ -686,6 +695,7 @@ class GuildPlayer {
       const j = Math.floor(Math.random() * (i + 1));
       [this.queue[i], this.queue[j]] = [this.queue[j], this.queue[i]];
     }
+    this.onControlCenterSync?.().catch(() => {});
     return this.queue.length;
   }
 
@@ -737,6 +747,8 @@ class GuildPlayer {
     const settings = getGuildSettings(this.guildId);
     if (disconnectIfNot247 && !settings.stay247) {
       this.destroy(false);
+    } else {
+      await this.onControlCenterSync?.().catch(() => {});
     }
   }
 
@@ -776,6 +788,7 @@ class GuildPlayer {
     this.queue = [];
     this.history = [];
     this._deleteNowPlayingMessage().catch(() => {});
+    this.onControlCenterSync?.().catch(() => {});
   }
 
   _scheduleIdleLeave() {
@@ -800,6 +813,9 @@ class GuildPlayer {
   async refreshNowPlayingMessage(recreate = false) {
     if (!this.current || !this.textChannelId || !this.onNowPlayingRender) return;
     const settings = getGuildSettings(this.guildId);
+    if (settings.controlChannelId && this.textChannelId === settings.controlChannelId) {
+      return;
+    }
     if (recreate && !settings.announceSongs && !this.nowPlayingMessage) return;
 
     const channel = this.client.channels.cache.get(this.textChannelId);
@@ -833,7 +849,11 @@ class GuildPlayer {
     if (!this.textChannelId) return;
     const ch = this.client.channels.cache.get(this.textChannelId);
     if (ch && ch.isTextBased()) {
-      await ch.send({ content: text }).catch(() => {});
+      const settings = getGuildSettings(this.guildId);
+      const sent = await ch.send({ content: text }).catch(() => null);
+      if (sent && settings.controlChannelId && this.textChannelId === settings.controlChannelId) {
+        setTimeout(() => sent.delete().catch(() => {}), 5000).unref?.();
+      }
     }
   }
 }

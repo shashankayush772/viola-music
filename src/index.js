@@ -6,11 +6,13 @@ const { lavalinkManager } = require('./audio/LavalinkManager');
 const { buildSlashCommands } = require('./commands/slashDefinitions');
 const {
   dispatchCommand,
+  handleEnqueueFlow,
   makePrefixOptionReader,
   makeSlashOptionReader,
   resolveCommandName,
 } = require('./commands/commandHandlers');
 const {
+  createControlCenterMessageContext,
   createInteractionContext,
   createMessageContext,
   getOrCreatePlayer,
@@ -20,6 +22,7 @@ const {
 } = require('./commands/helpers');
 const {
   handleButtonInteraction,
+  handleModalSubmitInteraction,
   handleSelectMenuInteraction,
 } = require('./commands/componentHandlers');
 const { startWebServer } = require('./web/server');
@@ -200,8 +203,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
       await dispatchCommand(interaction.commandName, ctx, reader);
     } else if (interaction.isButton()) {
       await handleButtonInteraction(interaction);
-    } else if (interaction.isStringSelectMenu()) {
+    } else if (interaction.isAnySelectMenu()) {
       await handleSelectMenuInteraction(interaction);
+    } else if (interaction.isModalSubmit()) {
+      await handleModalSubmitInteraction(interaction);
     }
   } catch (err) {
     if (err?.code === 10062) {
@@ -226,11 +231,16 @@ client.on(Events.MessageCreate, async (message) => {
   const content = message.content.trim();
   const botId = client.user?.id;
   const mentionMatch = botId ? content.match(new RegExp(`^<@!?${botId}>(?:\\s+(.*))?$`, 's')) : null;
+  const inControlCenter = Boolean(settings.controlChannelId && message.channelId === settings.controlChannelId);
 
   let raw = '';
   if (mentionMatch) {
     raw = (mentionMatch[1] || '').trim();
     if (!raw) {
+      if (inControlCenter) {
+        setTimeout(() => message.delete().catch(() => {}), 1500).unref?.();
+        return;
+      }
       await message
         .reply(
           `🎶 Hey! My prefix here is \`${prefix}\` — try \`/play\`, \`${prefix}play <song>\`, or \`@${client.user.username} play <song>\`. Run \`/help\` for all commands!`
@@ -241,6 +251,18 @@ client.on(Events.MessageCreate, async (message) => {
   } else if (content.startsWith(prefix)) {
     raw = content.slice(prefix.length).trim();
     if (!raw) return;
+  } else if (inControlCenter) {
+    const firstAttachment = [...message.attachments.values()][0] || null;
+    if (!content && !firstAttachment) return;
+
+    const ccCtx = createControlCenterMessageContext(message);
+    try {
+      await handleEnqueueFlow(ccCtx, content, firstAttachment);
+    } catch (err) {
+      console.error('[ControlCentre Enqueue Error]', err);
+      await ccCtx.reply({ content: `❌ Error: \`${err.message || 'Unknown error'}\`` }).catch(() => {});
+    }
+    return;
   } else {
     if (!content) return;
     const firstWord = content.split(/\s+/)[0].toLowerCase();
@@ -258,7 +280,10 @@ client.on(Events.MessageCreate, async (message) => {
 
   const parts = raw.split(/\s+/);
   const cmdName = parts.shift().toLowerCase();
-  const ctx = createMessageContext(message, parts);
+  const ctx = inControlCenter
+    ? createControlCenterMessageContext(message)
+    : createMessageContext(message, parts);
+  if (inControlCenter) ctx.args = parts;
   const reader = makePrefixOptionReader(parts);
 
   try {

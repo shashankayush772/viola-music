@@ -69,6 +69,8 @@ function normalizeGuildDoc(guildId, doc) {
       textChannelId: null,
       djRoleId: null,
       announceSongs: true,
+      controlChannelId: null,
+      controlMessageId: null,
     };
   }
   return {
@@ -94,6 +96,8 @@ function normalizeGuildDoc(guildId, doc) {
         : doc.announceSongs !== undefined
           ? Boolean(doc.announceSongs)
           : true,
+    controlChannelId: doc.control_channel_id ?? doc.controlChannelId ?? null,
+    controlMessageId: doc.control_message_id ?? doc.controlMessageId ?? null,
   };
 }
 
@@ -118,7 +122,9 @@ function initSqliteSync() {
       voice_channel_id TEXT,
       text_channel_id TEXT,
       dj_role_id TEXT,
-      announce_songs INTEGER NOT NULL DEFAULT 1
+      announce_songs INTEGER NOT NULL DEFAULT 1,
+      control_channel_id TEXT,
+      control_message_id TEXT
     );
     CREATE TABLE IF NOT EXISTS no_prefix_users (
       user_id TEXT PRIMARY KEY,
@@ -130,6 +136,15 @@ function initSqliteSync() {
       value TEXT
     );
   `);
+
+  // Ensure new columns exist on older SQLite DBs
+  const cols = sqliteDb.prepare('PRAGMA table_info(guild_settings)').all().map((c) => c.name);
+  if (!cols.includes('control_channel_id')) {
+    sqliteDb.exec('ALTER TABLE guild_settings ADD COLUMN control_channel_id TEXT');
+  }
+  if (!cols.includes('control_message_id')) {
+    sqliteDb.exec('ALTER TABLE guild_settings ADD COLUMN control_message_id TEXT');
+  }
 
   settingsCache.clear();
   const guildRows = sqliteDb.prepare('SELECT * FROM guild_settings').all();
@@ -300,8 +315,9 @@ function updateGuildSettings(guildId, patch) {
         `INSERT INTO guild_settings (
           guild_id, prefix, quality, default_volume, autoplay,
           vc_status_enabled, vc_status_format, stay_247,
-          voice_channel_id, text_channel_id, dj_role_id, announce_songs
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          voice_channel_id, text_channel_id, dj_role_id, announce_songs,
+          control_channel_id, control_message_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(guild_id) DO UPDATE SET
           prefix = excluded.prefix,
           quality = excluded.quality,
@@ -313,7 +329,9 @@ function updateGuildSettings(guildId, patch) {
           voice_channel_id = excluded.voice_channel_id,
           text_channel_id = excluded.text_channel_id,
           dj_role_id = excluded.dj_role_id,
-          announce_songs = excluded.announce_songs`
+          announce_songs = excluded.announce_songs,
+          control_channel_id = excluded.control_channel_id,
+          control_message_id = excluded.control_message_id`
       )
       .run(
         next.guildId,
@@ -327,7 +345,9 @@ function updateGuildSettings(guildId, patch) {
         next.voiceChannelId,
         next.textChannelId,
         next.djRoleId,
-        next.announceSongs ? 1 : 0
+        next.announceSongs ? 1 : 0,
+        next.controlChannelId,
+        next.controlMessageId
       );
   }
 
